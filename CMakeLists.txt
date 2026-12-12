@@ -61,95 +61,99 @@ if(NOT WIN32)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 endif()
 
-set(SOURCES
-    src/main.cpp
-    src/applicationcontext.cpp
-    src/databasemanager.cpp
-    src/sqlitenoterepository.cpp
-    src/sqlitetagrepository.cpp
-    src/sqlitenotetagrepository.cpp
-    src/sqlitesearchrepository.cpp
-    src/databaseschema.cpp
-    src/note.cpp
-    src/tag.cpp
-    src/tagmanager.cpp
-    src/tagtreemodel.cpp
-    src/markdownoutlinemodel.cpp
-    src/searchengine.cpp
-    src/markdownparser.cpp
-    src/markdownhtmlrenderer.cpp
-    src/contentdelivery.cpp
-    src/localfeatures.cpp
-    src/sessionstate.cpp
-    src/aicredentials.cpp
-    src/aiwritingservice.cpp
-    src/notemanager.cpp
-    src/notelistmodel.cpp
-    src/passwordkdf.cpp
-    src/vaultmanager.cpp
-    src/vaultcredentialstore.cpp
-    src/databaseerrorhandler.cpp
-    src/markdownhighlighter.cpp
-    src/noteeditor.cpp
-    src/mainwindow.cpp
-    src/notetabmanager.cpp
-    src/searchresultmodel.cpp
-    src/tagtreeview.cpp
-    src/tagselectiondialog.cpp
-    src/trashdialog.cpp
-    src/aescrypto.cpp
-    src/passworddialog.cpp
-    src/encryptednotesdialog.cpp
-    src/encryptednoteviewdialog.cpp
+# Layer include paths keep historical flat includes (#include "note.h")
+# working while source files live in layer directories.
+set(MYBASE_INCLUDE_DIRS
+    "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/src/app"
+    "${CMAKE_SOURCE_DIR}/src/core"
+    "${CMAKE_SOURCE_DIR}/src/markdown"
+    "${CMAKE_SOURCE_DIR}/src/infra"
+    "${CMAKE_SOURCE_DIR}/src/security"
+    "${CMAKE_SOURCE_DIR}/src/services"
+    "${CMAKE_SOURCE_DIR}/src/ai"
+    "${CMAKE_SOURCE_DIR}/src/ui"
+)
+
+# ---- MyBaseCore: non-UI library (domain, markdown, storage, security, services) ----
+set(MYBASE_CORE_SOURCES
+    src/app/applicationcontext.cpp
+    src/app/appsettings.cpp
+    src/core/note.cpp
+    src/core/tag.cpp
+    src/core/notelistmodel.cpp
+    src/core/searchresultmodel.cpp
+    src/core/tagtreemodel.cpp
+    src/markdown/markdownparser.cpp
+    src/markdown/markdownhtmlrenderer.cpp
+    src/markdown/markdownhighlighter.cpp
+    src/markdown/markdownoutlinemodel.cpp
+    src/infra/databasemanager.cpp
+    src/infra/databaseschema.cpp
+    src/infra/databaseerrorhandler.cpp
+    src/infra/sqlitenoterepository.cpp
+    src/infra/sqlitetagrepository.cpp
+    src/infra/sqlitenotetagrepository.cpp
+    src/infra/sqlitesearchrepository.cpp
+    src/security/aescrypto.cpp
+    src/security/passwordkdf.cpp
+    src/security/vaultmanager.cpp
+    src/security/vaultcredentialstore.cpp
+    src/security/aicredentials.cpp
+    src/security/sessionstate.cpp
+    src/services/notemanager.cpp
+    src/services/tagmanager.cpp
+    src/services/searchengine.cpp
+    src/services/localfeatures.cpp
+    src/services/contentdelivery.cpp
+    src/ai/aiwritingservice.cpp
     src/collaboration/automerge_document.cpp
     src/collaboration/collaboration_client.cpp
 )
 
-set(HEADERS
-    src/applicationcontext.h
-    src/databasemanager.h
-    src/databaseschema.h
-    src/databasesqlhelpers.h
-    src/note.h
-    src/tag.h
-    src/tagmanager.h
-    src/tagtreemodel.h
-    src/markdownoutlinemodel.h
-    src/searchresult.h
-    src/searchengine.h
-    src/sqliterepositories.h
-    src/markdownparser.h
-    src/markdownhtmlrenderer.h
-    src/contentdelivery.h
-    src/localfeatures.h
-    src/sessionstate.h
-    src/aicredentials.h
-    src/aiwritingservice.h
-    src/markdownblock.h
-    src/notemanager.h
-    src/notelistmodel.h
-    src/vaultmanager.h
-    src/vaultcredentialstore.h
-    src/repositories.h
-    src/passwordkdf.h
-    src/databaseerrorhandler.h
-    src/markdownhighlighter.h
-    src/noteeditor.h
-    src/mainwindow.h
-    src/notetabmanager.h
-    src/searchresultmodel.h
-    src/tagtreeview.h
-    src/tagselectiondialog.h
-    src/trashdialog.h
-    src/themestylesheet.h
-    src/aescrypto.h
-    src/passworddialog.h
-    src/encryptednotesdialog.h
-    src/encryptednoteviewdialog.h
+set(MYBASE_CORE_HEADERS
+    src/app/applicationcontext.h
+    src/app/appsettings.h
+    src/core/note.h
+    src/core/tag.h
+    src/core/repositories.h
+    src/core/searchresult.h
+    src/core/notelistmodel.h
+    src/core/searchresultmodel.h
+    src/core/tagtreemodel.h
+    src/markdown/markdownparser.h
+    src/markdown/markdownhtmlrenderer.h
+    src/markdown/markdownhighlighter.h
+    src/markdown/markdownblock.h
+    src/markdown/markdownoutlinemodel.h
+    src/infra/databasemanager.h
+    src/infra/databaseschema.h
+    src/infra/databasesqlhelpers.h
+    src/infra/databaseerrorhandler.h
+    src/infra/sqliterepositories.h
+    src/security/aescrypto.h
+    src/security/passwordkdf.h
+    src/security/vaultmanager.h
+    src/security/vaultcredentialstore.h
+    src/security/aicredentials.h
+    src/security/sessionstate.h
+    src/services/notemanager.h
+    src/services/tagmanager.h
+    src/services/searchengine.h
+    src/services/localfeatures.h
+    src/services/contentdelivery.h
+    src/ai/aiwritingservice.h
     src/collaboration/automerge_document.h
     src/collaboration/collaboration_client.h
 )
 
+add_library(MyBaseCore STATIC ${MYBASE_CORE_SOURCES} ${MYBASE_CORE_HEADERS})
+target_include_directories(MyBaseCore PUBLIC ${MYBASE_INCLUDE_DIRS})
+target_link_libraries(MyBaseCore PUBLIC
+    Qt6::Core Qt6::Sql Qt6::Concurrent Qt6::Gui Qt6::Network Qt6::WebSockets Qt6::PrintSupport automerge
+)
+
+# ---- MyBaseCollaborationServer: standalone collaboration server ----
 add_executable(MyBaseCollaborationServer
     src/collaboration/server_main.cpp
     src/collaboration/collaboration_server.cpp
@@ -157,29 +161,57 @@ add_executable(MyBaseCollaborationServer
     src/collaboration/automerge_document.cpp
     src/collaboration/automerge_document.h
 )
-target_include_directories(MyBaseCollaborationServer PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_include_directories(MyBaseCollaborationServer PRIVATE ${MYBASE_INCLUDE_DIRS})
 target_link_libraries(MyBaseCollaborationServer PRIVATE Qt6::Core Qt6::Sql Qt6::Network Qt6::WebSockets automerge)
 if(WIN32)
     target_link_libraries(MyBaseCollaborationServer PRIVATE bcrypt advapi32)
 endif()
 
-add_executable(MyBase ${SOURCES} ${HEADERS})
+# ---- MyBase: Qt desktop application (UI + composition root) ----
+set(MYBASE_UI_SOURCES
+    src/app/main.cpp
+    src/ui/mainwindow.cpp
+    src/ui/aimenucontroller.cpp
+    src/ui/noteeditor.cpp
+    src/ui/notetabmanager.cpp
+    src/ui/tagtreeview.cpp
+    src/ui/tagselectiondialog.cpp
+    src/ui/trashdialog.cpp
+    src/ui/passworddialog.cpp
+    src/ui/encryptednotesdialog.cpp
+    src/ui/encryptednoteviewdialog.cpp
+)
+
+set(MYBASE_UI_HEADERS
+    src/ui/mainwindow.h
+    src/ui/aimenucontroller.h
+    src/ui/noteeditor.h
+    src/ui/notetabmanager.h
+    src/ui/tagtreeview.h
+    src/ui/tagselectiondialog.h
+    src/ui/trashdialog.h
+    src/ui/passworddialog.h
+    src/ui/encryptednotesdialog.h
+    src/ui/encryptednoteviewdialog.h
+    src/ui/themestylesheet.h
+)
+
+add_executable(MyBase ${MYBASE_UI_SOURCES} ${MYBASE_UI_HEADERS})
 target_compile_definitions(MyBase PRIVATE MYBASE_VERSION="${PROJECT_VERSION}")
-
-target_include_directories(MyBase PRIVATE
-    "${CMAKE_SOURCE_DIR}/src"
+target_link_libraries(MyBase PRIVATE MyBaseCore
+    Qt6::Widgets Qt6::WebEngineWidgets
 )
-
-target_link_libraries(MyBase PRIVATE
-    Qt6::Core Qt6::Sql Qt6::Concurrent Qt6::Widgets Qt6::WebEngineWidgets Qt6::PrintSupport Qt6::Network Qt6::WebSockets automerge
-)
-
 if(MSVC)
     target_compile_options(MyBase PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O1> /GS- /sdl-)
 endif()
 
 if(WIN32)
     target_link_libraries(MyBase PRIVATE bcrypt advapi32 crypt32)
+    target_link_libraries(MyBaseCore INTERFACE bcrypt advapi32 crypt32)
+endif()
+
+if(NOT WIN32)
+    target_link_libraries(MyBaseCore INTERFACE OpenSSL::Crypto)
 endif()
 
 if(MYBASE_BUILD_TESTS)
@@ -187,51 +219,9 @@ if(MYBASE_BUILD_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
 
     add_executable(MyBaseCoreTests
-        src/applicationcontext.cpp
-        src/contentdelivery.cpp
-        src/markdownhtmlrenderer.cpp
-        src/localfeatures.cpp
-    src/sessionstate.cpp
-        src/aicredentials.cpp
-        src/aiwritingservice.cpp
-        src/collaboration/automerge_document.cpp
-        src/collaboration/collaboration_client.cpp
         tests/test_core.cpp
-        src/aescrypto.cpp
-        src/databasemanager.cpp
-        src/sqlitenoterepository.cpp
-        src/sqlitetagrepository.cpp
-        src/sqlitenotetagrepository.cpp
-        src/sqlitesearchrepository.cpp
-        src/databaseschema.cpp
-        src/notemanager.cpp
-        src/notelistmodel.cpp
-        src/passwordkdf.cpp
-        src/searchengine.cpp
-        src/tagmanager.cpp
-        src/tagtreemodel.cpp
-        src/markdownoutlinemodel.cpp
-        src/vaultmanager.cpp
-        src/vaultcredentialstore.cpp
     )
-
-    target_include_directories(MyBaseCoreTests PRIVATE
-        "${CMAKE_SOURCE_DIR}/src"
-    )
-
-    target_link_libraries(MyBaseCoreTests PRIVATE
-        Qt6::Core Qt6::Sql Qt6::Concurrent Qt6::Gui Qt6::PrintSupport Qt6::Network Qt6::WebSockets Qt6::Test automerge
-    )
-    if(WIN32)
-        target_link_libraries(MyBaseCoreTests PRIVATE bcrypt advapi32 crypt32)
-    endif()
-
+    target_include_directories(MyBaseCoreTests PRIVATE ${MYBASE_INCLUDE_DIRS})
+    target_link_libraries(MyBaseCoreTests PRIVATE MyBaseCore Qt6::Test)
     add_test(NAME MyBaseCoreTests COMMAND MyBaseCoreTests)
-endif()
-
-if(NOT WIN32)
-    target_link_libraries(MyBase PRIVATE OpenSSL::Crypto)
-    if(MYBASE_BUILD_TESTS)
-        target_link_libraries(MyBaseCoreTests PRIVATE OpenSSL::Crypto)
-    endif()
 endif()

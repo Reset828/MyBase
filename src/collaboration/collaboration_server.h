@@ -15,17 +15,25 @@
 #include <memory>
 #include "automerge_document.h"
 
-class CollaborationServer final : public QObject {
+class CollaborationServer final : public QObject
+{
     Q_OBJECT
 public:
-    enum class Role { ReadOnly, Editor };
+    enum class Role
+    {
+        ReadOnly,
+        Editor
+    };
     explicit CollaborationServer(const QString& databasePath, QObject* parent = nullptr);
     ~CollaborationServer() override;
 
     bool initialize(QString* error = nullptr);
     bool listen(const QHostAddress& address, quint16 port, QString* error = nullptr);
     void close();
-    quint16 serverPort() const { return server_.serverPort(); }
+    quint16 serverPort() const
+    {
+        return server_.serverPort();
+    }
     QString createInvite(const QString& roomId, Role role, qint64 expiresAtMs, QString* error = nullptr);
     bool revokeInvite(const QString& token, QString* error = nullptr);
 

@@ -10,7 +10,8 @@
 #include <QStringList>
 #include "automerge_document.h"
 
-class CollaborationClient final : public QObject {
+class CollaborationClient final : public QObject
+{
     Q_OBJECT
 public:
     explicit CollaborationClient(const QString& offlineQueuePath, QObject* parent = nullptr);
@@ -35,7 +36,8 @@ signals:
     void statusMessage(const QString& message);
 
 private:
-    struct PendingCursor {
+    struct PendingCursor
+    {
         QString name;
         QByteArray anchor;
         QByteArray position;

@@ -15,6 +15,7 @@
 #include "note.h"
 #include "notemanager.h"
 #include "notelistmodel.h"
+#include "markdownhtmlrenderer.h"
 #include "searchengine.h"
 #include "tagmanager.h"
 #include "tagtreemodel.h"
@@ -25,6 +26,7 @@ class CoreTests : public QObject {
 
 private slots:
     void noteJsonRoundTrip();
+    void webPreviewLinksHaveNavigableAnchors();
     void aesRoundTrip();
     void databaseAndFtsWorkflow();
     void databaseMigratesLegacySchema();
@@ -64,6 +66,22 @@ void CoreTests::noteJsonRoundTrip() {
     QCOMPARE(restored.deletedTime, original.deletedTime);
     QCOMPARE(restored.isEncrypted, original.isEncrypted);
     QCOMPARE(restored.encryptionIv, original.encryptionIv);
+}
+
+void CoreTests::webPreviewLinksHaveNavigableAnchors() {
+    MarkdownHtmlRenderer renderer;
+    MarkdownBlock heading;
+    heading.type = MarkdownBlock::Header;
+    heading.level = 2;
+    heading.content = QStringLiteral("a-002");
+
+    MarkdownBlock link;
+    link.type = MarkdownBlock::Paragraph;
+    link.content = QStringLiteral("[答案](面试问题清单.md#a-002)");
+
+    const QString html = renderer.renderWebHtml({heading, link});
+    QVERIFY(html.contains(QStringLiteral("<h2 id=\"a-002\">a-002</h2>")));
+    QVERIFY(html.contains(QStringLiteral("<a href=\"面试问题清单.md#a-002\">答案</a>")));
 }
 
 void CoreTests::aesRoundTrip() {

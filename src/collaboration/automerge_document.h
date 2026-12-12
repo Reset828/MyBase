@@ -8,7 +8,8 @@
 #include <memory>
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 #include <automerge-c/automerge.h>
 #ifdef __cplusplus
@@ -18,7 +19,8 @@ extern "C" {
 // Thread-safe, deliberately narrow adapter around Automerge C FFI.
 // Markdown is represented as a sequence of Unicode scalar strings in an
 // Automerge text object so concurrent edits merge as list operations.
-class AutomergeDocument final {
+class AutomergeDocument final
+{
 public:
     AutomergeDocument();
     ~AutomergeDocument();
