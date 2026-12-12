@@ -1,6 +1,6 @@
 #include "aimenucontroller.h"
 
-#include "applicationcontext.h"
+#include "appsettings.h"
 #include "aicredentials.h"
 #include "aiwritingservice.h"
 #include "noteeditor.h"
@@ -23,11 +23,12 @@
 #include <QVBoxLayout>
 #include <QWidgetAction>
 
-AiMenuController::AiMenuController(ApplicationContext& context, QMainWindow& window,
+AiMenuController::AiMenuController(AiWritingService& ai, AppSettings& settings, QMainWindow& window,
                                    CurrentEditorFn currentEditor, IsEncryptedOpenFn isEncryptedOpen,
                                    QObject* parent)
     : QObject(parent),
-      context_(context),
+      ai_(ai),
+      settings_(settings),
       window_(window),
       currentEditor_(std::move(currentEditor)),
       isEncryptedOpen_(std::move(isEncryptedOpen))
@@ -50,8 +51,8 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
     QAction* fetchModels = aiMenu->addAction(QStringLiteral("获取模型列表…"));
     aiMenu->addSeparator();
 
-    const QString currentModel = context_.settings().aiModel();
-    const QStringList savedModels = context_.settings().aiModels();
+    const QString currentModel = settings_.aiModel();
+    const QStringList savedModels = settings_.aiModels();
     aiModelSelector_->addItems(savedModels);
     if (!currentModel.trimmed().isEmpty() && aiModelSelector_->findText(currentModel) < 0)
         aiModelSelector_->addItem(currentModel);
@@ -59,7 +60,7 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
     {
         const int currentIndex = qMax(0, aiModelSelector_->findText(currentModel));
         aiModelSelector_->setCurrentIndex(currentIndex);
-        context_.ai().setModel(aiModelSelector_->currentText());
+        ai_.setModel(aiModelSelector_->currentText());
     }
     else
     {
@@ -68,16 +69,16 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
     connect(aiModelSelector_, &QComboBox::currentTextChanged, this, [this](const QString& model)
             {
         if (model.trimmed().isEmpty() || model == QStringLiteral("请先获取模型列表")) return;
-        context_.ai().setModel(model);
-        context_.settings().setAiModel(model); });
+        ai_.setModel(model);
+        settings_.setAiModel(model); });
     connect(fetchModels, &QAction::triggered, this, [this]()
             {
         window_.statusBar()->showMessage(QStringLiteral("正在获取 AI 模型列表…"), 5000);
-        context_.ai().fetchModels(); });
-    connect(&context_.ai(), &AiWritingService::modelsFetched, this, [this](const QStringList& models)
+        ai_.fetchModels(); });
+    connect(&ai_, &AiWritingService::modelsFetched, this, [this](const QStringList& models)
             {
         if (!aiModelSelector_) return;
-        const QString selected = context_.ai().model();
+        const QString selected = ai_.model();
         aiModelSelector_->blockSignals(true);
         aiModelSelector_->clear();
         aiModelSelector_->addItems(models);
@@ -85,43 +86,43 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
         aiModelSelector_->setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
         aiModelSelector_->blockSignals(false);
         const QString model = aiModelSelector_->currentText();
-        context_.ai().setModel(model);
-        context_.settings().setAiModels(models);
-        context_.settings().setAiModel(model);
+        ai_.setModel(model);
+        settings_.setAiModels(models);
+        settings_.setAiModel(model);
         window_.statusBar()->showMessage(QStringLiteral("已获取 %1 个 AI 模型").arg(models.size()), 5000); });
-    connect(&context_.ai(), &AiWritingService::modelsFetchFailed, this, [this](const QString& message)
+    connect(&ai_, &AiWritingService::modelsFetchFailed, this, [this](const QString& message)
             {
         window_.statusBar()->showMessage(message, 7000);
         QMessageBox::warning(&window_, QStringLiteral("获取模型列表失败"), message); });
     QAction* streamingAi = aiMenu->addAction(QStringLiteral("流式显示生成内容"));
     streamingAi->setCheckable(true);
-    streamingAi->setChecked(context_.ai().streamingEnabled());
+    streamingAi->setChecked(ai_.streamingEnabled());
     connect(streamingAi, &QAction::toggled, this, [this](bool enabled)
             {
-        context_.ai().setStreamingEnabled(enabled);
-        context_.settings().setAiStreamingEnabled(enabled); });
+        ai_.setStreamingEnabled(enabled);
+        settings_.setAiStreamingEnabled(enabled); });
     QAction* contextLimit = aiMenu->addAction(QStringLiteral("上下文字符上限…"));
     connect(contextLimit, &QAction::triggered, this, [this]()
             {
         bool ok = false;
         const int characters = QInputDialog::getInt(&window_, QStringLiteral("AI 上下文限制"),
             QStringLiteral("最大上下文字符数（不是 token 数）"),
-            context_.settings().aiMaxContextChars(), 1000, 1000000, 1000, &ok);
+            settings_.aiMaxContextChars(), 1000, 1000000, 1000, &ok);
         if (!ok) return;
-        context_.ai().setMaxContextChars(characters);
-        context_.settings().setAiMaxContextChars(characters); });
+        ai_.setMaxContextChars(characters);
+        settings_.setAiMaxContextChars(characters); });
     QAction* cancelAi = aiMenu->addAction(QStringLiteral("取消当前请求"));
     aiMenu->addSeparator();
-    connect(&context_.ai(), &AiWritingService::streamChunk, this, [this](const QString& chunk)
+    connect(&ai_, &AiWritingService::streamChunk, this, [this](const QString& chunk)
             {
         if (aiStreamPreview_) {
             aiStreamPreview_->moveCursor(QTextCursor::End);
             aiStreamPreview_->insertPlainText(chunk);
         } });
-    connect(&context_.ai(), &AiWritingService::streamReset, this, [this]()
+    connect(&ai_, &AiWritingService::streamReset, this, [this]()
             {
         if (aiStreamPreview_) aiStreamPreview_->clear(); });
-    connect(&context_.ai(), &AiWritingService::requestStateChanged, this, [this](bool running)
+    connect(&ai_, &AiWritingService::requestStateChanged, this, [this](bool running)
             {
         if (running || !aiStreamDialog_) return;
         if (aiStreamPreview_) {
@@ -166,7 +167,7 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
             if (encrypted && QMessageBox::warning(&window_, QStringLiteral("发送加密笔记"),
                     QStringLiteral("加密笔记正文将发送到所配置的第三方 AI 服务。仅在你明确同意后继续。"),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-            if (!context_.ai().configured()) {
+            if (!ai_.configured()) {
                 QMessageBox::information(&window_, QStringLiteral("AI 配置"), QStringLiteral("请先配置接口地址和 API 密钥。"));
                 return;
             }
@@ -175,7 +176,7 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
             aiTargetSelectionStart_ = selectionStart;
             aiTargetSelectionEnd_ = selectionEnd;
             aiTargetDocumentSnapshot_ = editor->content();
-            if (context_.ai().streamingEnabled()) {
+            if (ai_.streamingEnabled()) {
                 auto* streamDialog = new QDialog(&window_);
                 streamDialog->setAttribute(Qt::WA_DeleteOnClose);
                 streamDialog->setWindowTitle(QStringLiteral("AI 正在生成"));
@@ -188,13 +189,13 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
                 QPushButton* cancelStream = streamButtons->addButton(QStringLiteral("取消生成"), QDialogButtonBox::RejectRole);
                 streamLayout->addWidget(streamButtons);
                 connect(cancelStream, &QPushButton::clicked, this, [this, streamDialog]() {
-                    context_.ai().cancel();
+                    ai_.cancel();
                     streamDialog->close();
                 });
                 aiStreamDialog_ = streamDialog;
                 streamDialog->show();
             }
-            if (!context_.ai().request(operation, source)) {
+            if (!ai_.request(operation, source)) {
                 resetRequestState();
                 window_.statusBar()->showMessage(QStringLiteral("AI 请求未启动"));
             } });
@@ -202,7 +203,7 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
     connect(configureAi, &QAction::triggered, this, [this]()
             {
         bool ok = false;
-        const QString endpoint = QInputDialog::getText(&window_, QStringLiteral("AI 接口"), QStringLiteral("第一步：兼容 Chat Completions 的 HTTPS 请求 URL（例如 /v1/chat/completions）"), QLineEdit::Normal, context_.settings().aiEndpoint().toString(), &ok);
+        const QString endpoint = QInputDialog::getText(&window_, QStringLiteral("AI 接口"), QStringLiteral("第一步：兼容 Chat Completions 的 HTTPS 请求 URL（例如 /v1/chat/completions）"), QLineEdit::Normal, settings_.aiEndpoint().toString(), &ok);
         const QUrl endpointUrl(endpoint.trimmed());
         if (!ok || endpointUrl.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0 || !endpointUrl.isValid() || endpointUrl.host().isEmpty()) {
             if (ok) QMessageBox::warning(&window_, QStringLiteral("AI 配置"), QStringLiteral("请输入包含主机名的有效 HTTPS 接口地址。"));
@@ -214,9 +215,9 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
             QMessageBox::warning(&window_, QStringLiteral("AI 配置"), QStringLiteral("无法使用系统凭据库保存密钥；密钥未写入普通设置。"));
             return;
         }
-        const QString previousEndpoint = context_.settings().aiEndpoint().toString();
+        const QString previousEndpoint = settings_.aiEndpoint().toString();
         if (previousEndpoint != endpoint.trimmed()) {
-            context_.settings().clearAiModelSelection();
+            settings_.clearAiModelSelection();
             if (aiModelSelector_) {
                 aiModelSelector_->blockSignals(true);
                 aiModelSelector_->clear();
@@ -224,21 +225,21 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
                 aiModelSelector_->setCurrentIndex(0);
                 aiModelSelector_->blockSignals(false);
             }
-            context_.ai().setModel(QString());
+            ai_.setModel(QString());
         }
-        context_.settings().setAiEndpoint(endpointUrl);
-        context_.ai().setEndpoint(endpointUrl);
+        settings_.setAiEndpoint(endpointUrl);
+        ai_.setEndpoint(endpointUrl);
         if (QMessageBox::question(&window_, QStringLiteral("获取模型列表"), QStringLiteral("第三步：是否立即从该接口获取可用模型列表？"), QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
             window_.statusBar()->showMessage(QStringLiteral("正在获取 AI 模型列表…"), 5000);
-            context_.ai().fetchModels();
+            ai_.fetchModels();
         } else {
             QMessageBox::information(&window_, QStringLiteral("AI 配置"), QStringLiteral("接口和密钥已保存；请从 AI 写作菜单的模型下拉框选择模型，或稍后获取模型列表。"));
         } });
     connect(cancelAi, &QAction::triggered, this, [this]()
             {
-        context_.ai().cancel();
+        ai_.cancel();
         resetRequestState(); });
-    connect(&context_.ai(), &AiWritingService::completed, this, [this](const QString& result)
+    connect(&ai_, &AiWritingService::completed, this, [this](const QString& result)
             {
         QPointer<NoteEditor> editor = aiTargetEditor_;
         if (!editor || editor->currentNoteId() != aiTargetNoteId_) {
@@ -292,7 +293,7 @@ void AiMenuController::attachMenu(QMenu* aiMenu)
         }
         aiTargetSelectionStart_ = aiTargetSelectionEnd_ = -1;
         aiTargetDocumentSnapshot_.clear(); });
-    connect(&context_.ai(), &AiWritingService::failed, this, [this](const QString& message)
+    connect(&ai_, &AiWritingService::failed, this, [this](const QString& message)
             {
         clearStreamUi();
         resetRequestState();

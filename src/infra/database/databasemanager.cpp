@@ -56,7 +56,10 @@ DatabaseManager::DatabaseManager(const QString& connectionName)
       noteRepository_(db_, dbMutex_),
       tagRepository_(db_, dbMutex_),
       noteTagRepository_(db_, dbMutex_),
-      searchRepository_(db_, dbMutex_, databasePath_)
+      searchRepository_(db_, dbMutex_, databasePath_),
+      templateRepository_(db_, dbMutex_),
+      bookmarkRepository_(db_, dbMutex_),
+      revisionRepository_(db_, dbMutex_)
 {
 }
 

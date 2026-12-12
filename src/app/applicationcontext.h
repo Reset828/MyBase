@@ -9,7 +9,9 @@
 #include "searchengine.h"
 #include "tagmanager.h"
 #include "vaultmanager.h"
-#include "localfeatures.h"
+#include "templateservice.h"
+#include "bookmarkservice.h"
+#include "revisionservice.h"
 #include "aiwritingservice.h"
 #include "collaboration/collaboration_client.h"
 
@@ -44,9 +46,17 @@ public:
     {
         return vaultManager_;
     }
-    LocalFeatures& localFeatures()
+    TemplateService& templates()
     {
-        return localFeatures_;
+        return templateService_;
+    }
+    BookmarkService& bookmarks()
+    {
+        return bookmarkService_;
+    }
+    RevisionService& revisions()
+    {
+        return revisionService_;
     }
     AiWritingService& ai()
     {
@@ -65,7 +75,9 @@ private:
     TagManager tagManager_;
     SearchEngine searchEngine_;
     VaultManager vaultManager_;
-    LocalFeatures localFeatures_;
+    TemplateService templateService_;
+    BookmarkService bookmarkService_;
+    RevisionService revisionService_;
     AiWritingService ai_;
     CollaborationClient collaboration_;
     bool initialized_ = false;

@@ -3,9 +3,34 @@
 #include <QDebug>
 #include <QDateTime>
 
-NoteManager::NoteManager(INoteRepository& noteRepository, QObject* parent)
-    : QObject(parent), noteRepository_(noteRepository)
+NoteManager::NoteManager(INoteRepository& noteRepository, INoteTagRepository* noteTagRepository,
+                         QObject* parent)
+    : QObject(parent), noteRepository_(noteRepository), noteTagRepository_(noteTagRepository)
 {
+}
+
+QVector<NoteListItem> NoteManager::noteListItems()
+{
+    QVector<NoteListItem> items;
+    const QVector<Note> notes = noteRepository_.getAllNotes(false);
+    for (const Note& note : notes)
+    {
+        if (note.isDeleted || note.isEncrypted)
+            continue;
+        NoteListItem item;
+        item.id = note.id;
+        item.title = note.title;
+        item.modifiedTime = note.modifiedTime;
+        if (noteTagRepository_)
+        {
+            const QVector<Tag> tags = noteTagRepository_->getTagsForNote(note.id);
+            item.tags.reserve(tags.size());
+            for (const Tag& tag : tags)
+                item.tags.append(tag.name);
+        }
+        items.append(item);
+    }
+    return items;
 }
 
 qint64 NoteManager::createNote(const QString& title, const QString& content)

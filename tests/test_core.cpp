@@ -394,8 +394,9 @@ void CoreTests::noteListModelPresentation() {
     encryptedNote.isEncrypted = true;
     QVERIFY(database.insertNote(encryptedNote) > 0);
 
-    NoteListModel model(database, database);
-    model.refresh();
+    NoteManager manager(database, &database);
+    NoteListModel model;
+    model.setItems(manager.noteListItems());
 
     QCOMPARE(model.columnCount(), 3);
     QCOMPARE(model.rowCount(), 1);

@@ -29,6 +29,14 @@ public:
     void setAiMaxContextChars(int characters);
     void clearAiModelSelection();
 
+    // 窗口布局与分割器状态的读写。
+    QByteArray windowGeometry() const;
+    void setWindowGeometry(const QByteArray& geometry);
+    QByteArray windowLayoutState() const;
+    void setWindowLayoutState(const QByteArray& state);
+    QByteArray splitterState() const;
+    void setSplitterState(const QByteArray& state);
+
 private:
     mutable QSettings settings_;
 };

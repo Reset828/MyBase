@@ -66,3 +66,34 @@ void AppSettings::clearAiModelSelection()
     settings_.remove(QStringLiteral("ai/model"));
     settings_.sync();
 }
+
+QByteArray AppSettings::windowGeometry() const
+{
+    return settings_.value(QStringLiteral("geometry")).toByteArray();
+}
+
+void AppSettings::setWindowGeometry(const QByteArray& geometry)
+{
+    settings_.setValue(QStringLiteral("geometry"), geometry);
+}
+
+QByteArray AppSettings::windowLayoutState() const
+{
+    return settings_.value(QStringLiteral("windowState")).toByteArray();
+}
+
+void AppSettings::setWindowLayoutState(const QByteArray& state)
+{
+    settings_.setValue(QStringLiteral("windowState"), state);
+}
+
+QByteArray AppSettings::splitterState() const
+{
+    return settings_.value(QStringLiteral("splitterState")).toByteArray();
+}
+
+void AppSettings::setSplitterState(const QByteArray& state)
+{
+    settings_.setValue(QStringLiteral("splitterState"), state);
+    settings_.sync();
+}

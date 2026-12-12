@@ -17,11 +17,31 @@ MyBase 是一款使用 Qt 6、C++ 和 SQLite 构建的桌面 Markdown 笔记应�
 
 详细功能行为、数据迁移和限制见 [docs/LOCAL_FEATURES.md](docs/LOCAL_FEATURES.md)。与原始目标的差距和待验收项见 [未完成需求.md](未完成需求.md)。
 
+## 架构
+
+源码按职责分层（`src/` 下 `app、core、markdown、infra、security、services、ai、collaboration、ui`），编译为 9 个静态库，依赖方向单向无环：
+
+| 静态库 | 职责 |
+| --- | --- |
+| `MyBaseCore` | 领域实体、仓储端口接口（`I*Repository`）、`AppSettings`；不含 SQL 与 UI |
+| `MyBaseMarkdown` | regex + 状态机 Markdown 解析、语法高亮、HTML 渲染 |
+| `MyBaseSecurity` | AES 加密、口令 KDF、凭据库（Vault/DPAPI）、草稿保护 |
+| `MyBaseInfra` | `DatabaseManager`、schema 迁移、SQLite 仓储实现 |
+| `MyBaseServices` | 笔记/标签/搜索/模板/书签/修订/自动保存/会话/导出等业务服务 |
+| `MyBaseAi` | OpenAI 兼容 AI 写作服务 |
+| `MyBaseCollaboration` | Automerge 共享文档与协同客户端（桌面端与服务端共用） |
+| `MyBaseApp` | `ApplicationContext` 组合根：唯一负责依赖装配与初始化时序 |
+| `MyBaseUI` | `MainWindow`、交互控制器、复合控件、展示模型、对话框、样式 |
+
+依赖方向（箭头表示编译依赖）：`MyBase → MyBaseUI → MyBaseApp → {MyBaseInfra, MyBaseServices, MyBaseAi, MyBaseCollaboration} → MyBaseCore`；`MyBaseUI` 额外直连 `MyBaseServices/Markdown/Security/Ai/Collaboration`。业务层只依赖仓储接口，不引用 SQLite 实现，接口实现在 `MyBaseInfra` 中通过组合根注入。
+
+目录职责、允许的依赖方向和新增功能的放置示例见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
 ## 构建要求
 
 - Windows 10/11 x64。
 - CMake 3.25 或更新版本，以及 Ninja。
-- Visual Studio 2022 C++ x64 工具链和 Windows SDK。
+- Visual Studio 2022（或更新版本，如 VS 2026）C++ x64 工具链和 Windows SDK。
 - Qt 6.4 或更新版本：Core、Sql、Concurrent、Gui、Widgets、WebEngineWidgets、PrintSupport、Network、WebSockets。启用测试时还需要 Qt Test。
 - Rustup 和 Cargo。Automerge C 依赖通过 CMake FetchContent 固定提交下载，首次配置需要网络。
 
@@ -104,9 +124,17 @@ ctest --test-dir out/build/release --output-on-failure
 ## 目录结构
 
 ```text
-src/                    Qt 桌面应用、数据层、AI 服务和协作客户端
-src/collaboration/      Automerge 文档、WebSocket 客户端与独立服务端
+src/                    源码根目录，按层分目录
+src/app/                组合根：main.cpp、ApplicationContext、AppSettings
+src/core/               领域实体（entities）与仓储端口接口（repositories）
+src/markdown/           Markdown 解析、语法高亮与 HTML 渲染
+src/infra/              数据库初始化/迁移（database）与 SQLite 仓储实现（repositories）
+src/security/           AES 加密、口令 KDF、凭据库与草稿保护
+src/services/           业务服务：笔记/标签/搜索/模板/书签/修订/自动保存/会话/导出
+src/ai/                 OpenAI 兼容 AI 写作服务
+src/collaboration/      Automerge 文档、WebSocket 客户端与独立服务端入口
+src/ui/                 表现层：controllers/widgets/models/dialogs/styles
 tests/                  核心测试
-docs/                   本地功能、迁移和限制说明
-CMakeLists.txt          CMake 构建定义
+docs/                   架构规范、本地功能与限制说明
+CMakeLists.txt          构建定义：9 个静态库 + MyBase/MyBaseCollaborationServer 可执行 + 测试
 ```

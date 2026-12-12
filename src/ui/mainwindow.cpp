@@ -1,11 +1,16 @@
 #include "mainwindow.h"
+#include "applicationcontext.h"
 #include "aimenucontroller.h"
+#include "controllers/templatecontroller.h"
+#include "controllers/bookmarkcontroller.h"
+#include "controllers/collaborationcontroller.h"
+#include "controllers/searchcontroller.h"
 #include "passworddialog.h"
 #include "encryptednotesdialog.h"
 #include "contentdelivery.h"
 #include "markdownhtmlrenderer.h"
-#include "aicredentials.h"
-#include "sessionstate.h"
+#include "autosaveservice.h"
+#include "sessionservice.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -14,37 +19,20 @@
 #include <QProgressDialog>
 #include <QFileInfo>
 #include <QCoreApplication>
-#include <QEventLoop>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QFile>
-#include <QSaveFile>
 #include <algorithm>
 #include <QTextEdit>
-#include <QFormLayout>
-#include <QCryptographicHash>
 #include <QDateTime>
-#include <QDate>
 #include <QUrl>
-#include <QTextEdit>
 #include <QPushButton>
-#include <QApplication>
-#include <QClipboard>
 #include <QSharedPointer>
 #include <atomic>
 #include <QColor>
 #include <QTextCursor>
-#include <QTableWidget>
-#include <QHeaderView>
 #include <QListWidget>
 #include <QPointer>
-#include <QCheckBox>
-#include <QRegularExpression>
-#include <QStandardPaths>
-#include <QDir>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QWidgetAction>
 #include <QFutureWatcher>
 #include <QLineEdit>
 #include <QTimer>
@@ -127,8 +115,8 @@ void highlightLineDiff(QTextEdit* oldView, QTextEdit* newView, const QString& ol
 }
 } // namespace
 
-MainWindow::MainWindow(QWidget* parent)
-    : QMainWindow(parent), noteManager_(nullptr), tagManager_(nullptr),
+MainWindow::MainWindow(ApplicationContext& context, QWidget* parent)
+    : QMainWindow(parent), context_(context), noteManager_(nullptr), tagManager_(nullptr),
       searchEngine_(nullptr), noteTabManager_(nullptr), mainSplitter_(nullptr),
       leftSplitter_(nullptr), leftPanel_(nullptr), leftLayout_(nullptr),
       tagLabel_(nullptr), tagTreeView_(nullptr), knowledgeNavigationTabs_(nullptr),
@@ -147,15 +135,9 @@ MainWindow::MainWindow(QWidget* parent)
 
 MainWindow::~MainWindow()
 {
-    if (collaborationClient_)
+    if (searchController_)
     {
-        collaborationClient_->leave();
-        collaborationClient_ = nullptr;
-    }
-    ++searchRequestId_;
-    for (QFuture<QVector<SearchResult>>& future : activeSearchFutures_)
-    {
-        future.waitForFinished();
+        searchController_->shutdown();
     }
 
     delete noteTabManager_;
@@ -163,48 +145,32 @@ MainWindow::~MainWindow()
     searchEngine_ = nullptr;
     tagManager_ = nullptr;
     noteManager_ = nullptr;
-    applicationContext_.reset();
 }
 
-bool MainWindow::initialize(const QString& dbPath)
+void MainWindow::initialize()
 {
-    applicationContext_ = std::make_unique<ApplicationContext>(dbPath);
-    if (!applicationContext_->initialize())
-    {
-        QMessageBox::critical(this, "Error", "Failed to open database");
-        applicationContext_.reset();
-        return false;
-    }
-
-    noteManager_ = &applicationContext_->notes();
-    tagManager_ = &applicationContext_->tags();
-    searchEngine_ = &applicationContext_->search();
-    aiController_ = new AiMenuController(*applicationContext_, *this, [this]()
+    noteManager_ = &context_.notes();
+    tagManager_ = &context_.tags();
+    searchEngine_ = &context_.search();
+    aiController_ = new AiMenuController(context_.ai(), context_.settings(), *this, [this]()
                                          { return noteTabManager_ ? noteTabManager_->currentEditor() : nullptr; }, [this](qint64 noteId)
                                          { return encryptedNotesOpen_.contains(noteId); }, this);
 
     setupUI();
+    createControllers();
     setupMenuBar();
     setupToolBar();
     setupStatusBar();
     setupConnections();
-    autoSaveTimer_ = new QTimer(this);
-    autoSaveTimer_->setSingleShot(true);
-    autoSaveTimer_->setInterval(700);
-    connect(autoSaveTimer_, &QTimer::timeout, this, [this]()
-            { flushPendingSaves(); });
-    sessionSnapshotTimer_ = new QTimer(this);
-    sessionSnapshotTimer_->setInterval(10000);
-    connect(sessionSnapshotTimer_, &QTimer::timeout, this, [this]()
-            { saveSessionState(); });
-    sessionSnapshotTimer_->start();
-    applicationContext_->settings().qSettings().setValue(QStringLiteral("session/unclean"), true);
-    applicationContext_->settings().qSettings().sync();
+    autoSaveService_ = new AutoSaveService(*noteManager_, this);
+    autoSaveService_->setExclusionFilter([this](qint64 noteId)
+                                         { return encryptedNotesOpen_.contains(noteId); });
+    sessionService_ = new SessionService(context_.settings(), *noteManager_, this);
+    sessionService_->markSessionActive();
+    sessionService_->startPeriodicSnapshot([this]() { return collectSessionSnapshot(); });
     restoreWindowState();
     loadNotes();
     restoreSessionState();
-
-    return true;
 }
 
 void MainWindow::setupUI()
@@ -284,20 +250,58 @@ void MainWindow::setupUI()
 
     // 设置模型
     searchResultModel_ = new SearchResultModel(this);
-    noteListModel_ = new NoteListModel(applicationContext_->database().noteRepository(),
-                                       applicationContext_->database().noteTagRepository(), this);
-    noteListModel_->refresh();
+    noteListModel_ = new NoteListModel(this);
+    noteListModel_->setItems(noteManager_->noteListItems());
     noteListView_->setModel(noteListModel_);
 
-    connect(noteManager_, &NoteManager::noteListChanged, noteListModel_, [model = noteListModel_]()
-            { model->refresh(); });
-    connect(tagManager_, &TagManager::tagDataChanged, noteListModel_, [model = noteListModel_]()
-            { model->refresh(); });
+    connect(noteManager_, &NoteManager::noteListChanged, this, [this]()
+            { noteListModel_->setItems(noteManager_->noteListItems()); });
+    connect(tagManager_, &TagManager::tagDataChanged, this, [this]()
+            { noteListModel_->setItems(noteManager_->noteListItems()); });
 
     if (tagManager_)
     {
         tagTreeView_->setTagManager(tagManager_);
     }
+}
+
+void MainWindow::createControllers()
+{
+    const auto currentEditor = [this]() -> NoteEditor*
+    { return noteTabManager_ ? noteTabManager_->currentEditor() : nullptr; };
+    const auto isEncryptedOpen = [this](qint64 noteId)
+    { return encryptedNotesOpen_.contains(noteId); };
+    const auto statusMessage = [this](const QString& message, int timeout)
+    { if (statusBar_) statusBar_->showMessage(message, timeout); };
+
+    templateController_ = new TemplateController(context_.templates(), *noteManager_, this,
+                                                 currentEditor, isEncryptedOpen,
+                                                 [this]() { loadNotes(); },
+                                                 [this](qint64 noteId)
+                                                 {
+                                                     if (!noteTabManager_ || noteId <= 0)
+                                                         return;
+                                                     const Note note = noteManager_->getNote(noteId);
+                                                     if (note.id <= 0)
+                                                         return;
+                                                     const int tab = noteTabManager_->openNote(note.id, note.title, note.content);
+                                                     refreshCompletionWords(noteTabManager_->editorAt(tab));
+                                                 }, this);
+
+    bookmarkController_ = new BookmarkController(context_.bookmarks(), *noteManager_, this,
+                                                 currentEditor, isEncryptedOpen,
+                                                 [this](qint64 noteId) { return openNoteEditor(noteId); },
+                                                 statusMessage, this);
+
+    collaborationController_ = new CollaborationController(context_.collaboration(), *noteManager_, this,
+                                                           currentEditor,
+                                                           [this](qint64 noteId) -> NoteEditor*
+                                                           { return (noteTabManager_ && noteId > 0) ? noteTabManager_->editorAt(noteTabManager_->findTabByNoteId(noteId)) : nullptr; },
+                                                           isEncryptedOpen, statusMessage, this);
+
+    searchController_ = new SearchController(*searchEngine_, noteListModel_, searchResultModel_, noteListView_, this);
+    searchController_->setListRefresh([this]() { noteListModel_->setItems(noteManager_->noteListItems()); });
+    searchController_->attachWidgets(searchLineEdit_, tagMatchModeCombo_, statusMessage);
 }
 
 void MainWindow::setupMenuBar()
@@ -385,90 +389,15 @@ void MainWindow::setupMenuBar()
     actionExit_->setShortcut(QKeySequence::Quit);
 
     QMenu* toolsMenu = menuBar_->addMenu(QStringLiteral("工具(&T)"));
-    QAction* bookmarkAdd = toolsMenu->addAction(QStringLiteral("添加书签"));
-    QAction* bookmarkList = toolsMenu->addAction(QStringLiteral("书签列表 / 删除书签"));
     QAction* revisionsAction = toolsMenu->addAction(QStringLiteral("修订历史"));
-    QAction* collaborateAction = toolsMenu->addAction(QStringLiteral("实时协作连接…"));
-    QAction* disconnectCollaborationAction = toolsMenu->addAction(QStringLiteral("断开实时协作"));
-    disconnectCollaborationAction->setEnabled(false);
-    connect(collaborateAction, &QAction::triggered, this, [this, disconnectCollaborationAction]()
-            {
-        startCollaboration();
-        disconnectCollaborationAction->setEnabled(collaborationClient_ != nullptr); });
-    connect(disconnectCollaborationAction, &QAction::triggered, this, [this, disconnectCollaborationAction]()
-            {
-        const qint64 disconnectedNoteId = collaborationNoteId_;
-        if (collaborationClient_) { collaborationClient_->leave(); collaborationClient_ = nullptr; }
-        if (noteTabManager_) if (NoteEditor* editor = noteTabManager_->editorAt(noteTabManager_->findTabByNoteId(disconnectedNoteId))) { editor->setReadOnly(false); editor->clearRemoteSelections(); }
-        remoteCollaborationPeers_.clear();
-        collaborationNoteId_ = -1;
-        disconnectCollaborationAction->setEnabled(false);
-        statusBar_->showMessage(QStringLiteral("已断开实时协作")); });
-    QMenu* templatesMenu = toolsMenu->addMenu(QStringLiteral("模板"));
-    QAction* applyTemplateAction = templatesMenu->addAction(QStringLiteral("插入模板…"));
-    QAction* createTemplateAction = templatesMenu->addAction(QStringLiteral("保存当前内容为模板…"));
-    QAction* manageTemplateAction = templatesMenu->addAction(QStringLiteral("管理自定义模板…"));
-    QAction* importTemplateAction = templatesMenu->addAction(QStringLiteral("导入模板…"));
-    QAction* exportTemplateAction = templatesMenu->addAction(QStringLiteral("导出模板…"));
-    QAction* newFromTemplateAction = templatesMenu->addAction(QStringLiteral("从模板新建笔记…"));
-    connect(bookmarkAdd, &QAction::triggered, this, [this]()
-            {
-        NoteEditor* editor = noteTabManager_ ? noteTabManager_->currentEditor() : nullptr;
-        if (!editor || encryptedNotesOpen_.contains(editor->currentNoteId())) return;
-        bool ok = false;
-        const QString label = QInputDialog::getText(this, QStringLiteral("添加书签"), QStringLiteral("书签名称"), QLineEdit::Normal, QString(), &ok);
-        if (!ok || label.trimmed().isEmpty()) return;
-        const QString markdown = editor->content();
-        const int position = qBound(0, editor->cursorPosition(), markdown.size());
-        const int lineStart = markdown.lastIndexOf(QLatin1Char('\n'), qMax(0, position - 1)) + 1;
-        int lineEnd = markdown.indexOf(QLatin1Char('\n'), position);
-        if (lineEnd < 0) lineEnd = markdown.size();
-        const QString anchor = markdown.mid(lineStart, lineEnd - lineStart).trimmed();
-        const QString fingerprint = QString::fromLatin1(QCryptographicHash::hash(anchor.toUtf8(), QCryptographicHash::Sha256).toHex());
-        if (applicationContext_->localFeatures().addBookmark(editor->currentNoteId(), label, position, anchor, fingerprint)) statusBar_->showMessage(QStringLiteral("书签已保存")); });
-    connect(bookmarkList, &QAction::triggered, this, [this]()
-            {
-        const auto items = applicationContext_->localFeatures().allBookmarks();
-        QStringList labels;
-        QVector<NoteBookmark> visibleBookmarks;
-        for (const auto& item : items) {
-            const Note note = noteManager_->getNote(item.noteId);
-            if (note.id > 0 && !note.isEncrypted && !note.isDeleted) {
-                visibleBookmarks.append(item);
-                labels << QStringLiteral("%1 — %2").arg(note.title, item.label);
-            }
-        }
-        if (labels.isEmpty()) { QMessageBox::information(this, QStringLiteral("书签"), QStringLiteral("没有可用书签")); return; }
-        bool ok = false; const QString selected = QInputDialog::getItem(this, QStringLiteral("跨笔记书签"), QStringLiteral("选择书签"), labels, 0, false, &ok);
-        if (!ok) return;
-        const int row = labels.indexOf(selected);
-        if (row < 0 || row >= visibleBookmarks.size()) return;
-        const NoteBookmark bookmark = visibleBookmarks.at(row);
-        Note note = noteManager_->getNote(bookmark.noteId);
-        int tab = noteTabManager_->findTabByNoteId(note.id);
-        if (tab < 0) tab = noteTabManager_->openNote(note.id, note.title, note.content);
-        NoteEditor* target = noteTabManager_->editorAt(tab);
-        noteTabManager_->setCurrentIndex(tab);
-        if (!target) return;
-        int position = bookmark.position;
-        if (!bookmark.anchor.isEmpty()) {
-            const int anchoredPosition = target->content().indexOf(bookmark.anchor);
-            if (anchoredPosition >= 0) position = anchoredPosition;
-        }
-        target->scrollToPosition(position);
-        const QStringList operations{QStringLiteral("完成"), QStringLiteral("重命名"), QStringLiteral("删除")};
-        const QString operation = QInputDialog::getItem(this, QStringLiteral("书签"), QStringLiteral("操作"), operations, 0, false, &ok);
-        if (!ok || operation == QStringLiteral("完成")) return;
-        if (operation == QStringLiteral("删除")) applicationContext_->localFeatures().removeBookmark(bookmark.id);
-        else {
-            const QString newLabel = QInputDialog::getText(this, QStringLiteral("重命名书签"), QStringLiteral("名称"), QLineEdit::Normal, bookmark.label, &ok);
-            if (ok && !newLabel.trimmed().isEmpty()) applicationContext_->localFeatures().renameBookmark(bookmark.id, newLabel);
-        } });
+    bookmarkController_->attachMenu(toolsMenu);
+    collaborationController_->attachMenu(toolsMenu);
+    templateController_->attachMenu(toolsMenu->addMenu(QStringLiteral("模板")));
     connect(revisionsAction, &QAction::triggered, this, [this]()
             {
         NoteEditor* editor = noteTabManager_ ? noteTabManager_->currentEditor() : nullptr;
         if (!editor || encryptedNotesOpen_.contains(editor->currentNoteId())) return;
-        const auto items = applicationContext_->localFeatures().revisions(editor->currentNoteId());
+        const auto items = context_.revisions().revisions(editor->currentNoteId());
         if (items.isEmpty()) { QMessageBox::information(this, QStringLiteral("修订历史"), QStringLiteral("暂无修订记录")); return; }
         const QPointer<NoteEditor> guardedEditor(editor);
 
@@ -544,177 +473,6 @@ void MainWindow::setupMenuBar()
             historyDialog.accept();
         });
         historyDialog.exec(); });
-    connect(applyTemplateAction, &QAction::triggered, this, [this]()
-            {
-        NoteEditor* editor = noteTabManager_ ? noteTabManager_->currentEditor() : nullptr;
-        if (!editor || encryptedNotesOpen_.contains(editor->currentNoteId())) return;
-        const auto items = applicationContext_->localFeatures().templates(); QStringList labels; for (const auto& item : items) labels << item.name;
-        bool ok = false; const QString name = QInputDialog::getItem(this, QStringLiteral("模板"), QStringLiteral("选择模板"), labels, 0, false, &ok);
-        if (!ok) return;
-        for (const auto& item : items) {
-            if (item.name != name) continue;
-            QMap<QString, QString> values;
-            values.insert(QStringLiteral("title"), noteManager_->getNote(editor->currentNoteId()).title);
-            values.insert(QStringLiteral("date"), QDate::currentDate().toString(Qt::ISODate));
-            for (auto variable = item.variables.begin(); variable != item.variables.end(); ++variable) {
-                if (values.contains(variable.key())) continue;
-                const QJsonObject definition = variable.value().toObject();
-                bool accepted = false;
-                const QString value = QInputDialog::getText(this, QStringLiteral("模板变量"),
-                    QStringLiteral("%1%2").arg(variable.key(), definition.value(QStringLiteral("required")).toBool() ? QStringLiteral("（必填）") : QString()),
-                    QLineEdit::Normal, definition.value(QStringLiteral("default")).toString(), &accepted);
-                if (!accepted || (definition.value(QStringLiteral("required")).toBool() && value.trimmed().isEmpty())) return;
-                values.insert(variable.key(), value);
-            }
-            editor->setContent(TemplateService::applyVariables(item.content, values));
-            break;
-        } });
-    connect(createTemplateAction, &QAction::triggered, this, [this]()
-            {
-        NoteEditor* editor = noteTabManager_ ? noteTabManager_->currentEditor() : nullptr;
-        if (!editor || encryptedNotesOpen_.contains(editor->currentNoteId())) return;
-        bool ok = false; const QString name = QInputDialog::getText(this, QStringLiteral("新建模板"), QStringLiteral("模板名称"), QLineEdit::Normal, QString(), &ok);
-        if (!ok || name.trimmed().isEmpty()) return; QString error;
-        if (!applicationContext_->localFeatures().saveTemplate(name, editor->content(), &error)) QMessageBox::warning(this, QStringLiteral("模板保存失败"), error); });
-    connect(manageTemplateAction, &QAction::triggered, this, [this]()
-            {
-        auto& features = applicationContext_->localFeatures();
-        const auto items = features.templates();
-        QStringList labels;
-        for (const auto& item : items) if (!item.builtIn) labels << item.name;
-        if (labels.isEmpty()) { QMessageBox::information(this, QStringLiteral("模板"), QStringLiteral("没有自定义模板")); return; }
-        bool ok = false;
-        const QString name = QInputDialog::getItem(this, QStringLiteral("管理模板"), QStringLiteral("选择模板"), labels, 0, false, &ok);
-        if (!ok) return;
-        const auto it = std::find_if(items.cbegin(), items.cend(), [&name](const NoteTemplate& item) { return !item.builtIn && item.name == name; });
-        if (it == items.cend()) return;
-        const QStringList operations{QStringLiteral("编辑"), QStringLiteral("复制"), QStringLiteral("删除")};
-        const QString operation = QInputDialog::getItem(this, QStringLiteral("管理模板"), QStringLiteral("操作"), operations, 0, false, &ok);
-        if (!ok) return;
-        if (operation == QStringLiteral("删除")) {
-            if (QMessageBox::question(this, QStringLiteral("删除模板"), QStringLiteral("确认删除“%1”？").arg(name)) == QMessageBox::Yes)
-                features.removeTemplate(it->id);
-            return;
-        }
-        if (operation == QStringLiteral("复制")) {
-            const QString copiedName = QInputDialog::getText(this, QStringLiteral("复制模板"), QStringLiteral("新模板名称"), QLineEdit::Normal, name + QStringLiteral(" - 副本"), &ok);
-            if (ok) { QString error; if (!features.duplicateTemplate(it->id, copiedName, &error)) QMessageBox::warning(this, QStringLiteral("复制失败"), error); }
-            return;
-        }
-        QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("编辑模板")); dialog.resize(700, 560);
-        auto* layout = new QFormLayout(&dialog);
-        auto* nameEdit = new QLineEdit(it->name, &dialog);
-        auto* categoryEdit = new QLineEdit(it->category, &dialog);
-        auto* descriptionEdit = new QLineEdit(it->description, &dialog);
-        auto* contentEdit = new QTextEdit(&dialog); contentEdit->setPlainText(it->content);
-        auto* variablesTable = new QTableWidget(&dialog);
-        variablesTable->setColumnCount(3);
-        variablesTable->setHorizontalHeaderLabels({QStringLiteral("变量名"), QStringLiteral("默认值"), QStringLiteral("必填")});
-        variablesTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        const auto appendVariableRow = [variablesTable](const QString& key, const QString& defaultValue, bool required) {
-            const int row = variablesTable->rowCount();
-            variablesTable->insertRow(row);
-            variablesTable->setItem(row, 0, new QTableWidgetItem(key));
-            variablesTable->setItem(row, 1, new QTableWidgetItem(defaultValue));
-            auto* requiredCheck = new QCheckBox(variablesTable);
-            requiredCheck->setChecked(required);
-            variablesTable->setCellWidget(row, 2, requiredCheck);
-        };
-        for (auto variable = it->variables.begin(); variable != it->variables.end(); ++variable) {
-            const QJsonObject definition = variable.value().toObject();
-            appendVariableRow(variable.key(), definition.value(QStringLiteral("default")).toString(),
-                              definition.value(QStringLiteral("required")).toBool());
-        }
-        auto* addVariableButton = new QPushButton(QStringLiteral("添加变量"), &dialog);
-        auto* removeVariableButton = new QPushButton(QStringLiteral("删除所选变量"), &dialog);
-        auto* variableActions = new QWidget(&dialog);
-        auto* variableActionsLayout = new QHBoxLayout(variableActions);
-        variableActionsLayout->setContentsMargins(0, 0, 0, 0);
-        variableActionsLayout->addWidget(addVariableButton);
-        variableActionsLayout->addWidget(removeVariableButton);
-        QObject::connect(addVariableButton, &QPushButton::clicked, &dialog, [appendVariableRow]() {
-            appendVariableRow(QString(), QString(), false);
-        });
-        QObject::connect(removeVariableButton, &QPushButton::clicked, &dialog, [variablesTable]() {
-            const int row = variablesTable->currentRow();
-            if (row >= 0) variablesTable->removeRow(row);
-        });
-        layout->addRow(QStringLiteral("名称"), nameEdit); layout->addRow(QStringLiteral("分类"), categoryEdit);
-        layout->addRow(QStringLiteral("描述"), descriptionEdit); layout->addRow(QStringLiteral("正文"), contentEdit);
-        layout->addRow(QStringLiteral("模板变量（{{变量名}}）"), variablesTable);
-        layout->addRow(QString(), variableActions);
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-        layout->addRow(buttons); QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        if (dialog.exec() != QDialog::Accepted) return;
-        QJsonObject parsedVariables;
-        QSet<QString> variableNames;
-        for (int row = 0; row < variablesTable->rowCount(); ++row) {
-            const QString key = variablesTable->item(row, 0) ? variablesTable->item(row, 0)->text().trimmed() : QString();
-            const QString defaultValue = variablesTable->item(row, 1) ? variablesTable->item(row, 1)->text() : QString();
-            const auto* requiredCheck = qobject_cast<QCheckBox*>(variablesTable->cellWidget(row, 2));
-            if (key.isEmpty() || variableNames.contains(key) || key.contains(QRegularExpression(QStringLiteral("[^A-Za-z0-9_.-]")))) {
-                QMessageBox::warning(this, QStringLiteral("模板变量无效"), QStringLiteral("变量名必须唯一且仅包含字母、数字、下划线、点或连字符。"));
-                return;
-            }
-            variableNames.insert(key);
-            QJsonObject definition;
-            definition.insert(QStringLiteral("default"), defaultValue);
-            definition.insert(QStringLiteral("required"), requiredCheck && requiredCheck->isChecked());
-            parsedVariables.insert(key, definition);
-        }
-        NoteTemplate updated = *it; updated.name = nameEdit->text().trimmed(); updated.category = categoryEdit->text();
-        updated.description = descriptionEdit->text(); updated.content = contentEdit->toPlainText();
-        updated.variables = parsedVariables;
-        QString error; if (!features.saveTemplate(updated, &error)) QMessageBox::warning(this, QStringLiteral("保存失败"), error); });
-    connect(importTemplateAction, &QAction::triggered, this, [this]()
-            {
-        const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("导入模板"), QString(), QStringLiteral("MyBase 模板 (*.json)"));
-        if (path.isEmpty()) return;
-        QFile file(path); if (!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(this, QStringLiteral("导入失败"), file.errorString()); return; }
-        QJsonParseError parseError; const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
-        QString error;
-        if (parseError.error != QJsonParseError::NoError || !document.isObject() || !applicationContext_->localFeatures().importTemplate(document.object(), &error))
-            QMessageBox::warning(this, QStringLiteral("导入失败"), error.isEmpty() ? parseError.errorString() : error); });
-    connect(exportTemplateAction, &QAction::triggered, this, [this]()
-            {
-        const auto items = applicationContext_->localFeatures().templates(); QStringList labels;
-        for (const auto& item : items) labels << item.name;
-        bool ok = false; const QString name = QInputDialog::getItem(this, QStringLiteral("导出模板"), QStringLiteral("选择模板"), labels, 0, false, &ok);
-        if (!ok) return;
-        const auto it = std::find_if(items.cbegin(), items.cend(), [&name](const NoteTemplate& item) { return item.name == name; });
-        if (it == items.cend()) return;
-        const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("导出模板"), name + QStringLiteral(".json"), QStringLiteral("JSON (*.json)"));
-        if (path.isEmpty()) return;
-        if (QFileInfo::exists(path) && QMessageBox::question(this, QStringLiteral("覆盖"), QStringLiteral("文件已存在，覆盖？")) != QMessageBox::Yes) return;
-        QSaveFile file(path);
-        const QByteArray bytes = QJsonDocument(applicationContext_->localFeatures().exportTemplate(it->id)).toJson(QJsonDocument::Indented);
-        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
-            const QString error = file.errorString(); file.cancelWriting();
-            QMessageBox::warning(this, QStringLiteral("导出失败"), error);
-        } });
-    connect(newFromTemplateAction, &QAction::triggered, this, [this]()
-            {
-        const auto items = applicationContext_->localFeatures().templates(); QStringList labels;
-        for (const auto& item : items) labels << item.name;
-        bool ok = false; const QString name = QInputDialog::getItem(this, QStringLiteral("从模板新建"), QStringLiteral("选择模板"), labels, 0, false, &ok);
-        if (!ok) return;
-        const auto it = std::find_if(items.cbegin(), items.cend(), [&name](const NoteTemplate& item) { return item.name == name; });
-        if (it == items.cend()) return;
-        const QString title = QInputDialog::getText(this, QStringLiteral("新建笔记"), QStringLiteral("笔记标题"), QLineEdit::Normal, name, &ok);
-        if (!ok || title.trimmed().isEmpty()) return;
-        QMap<QString, QString> values{{QStringLiteral("title"), title}, {QStringLiteral("date"), QDate::currentDate().toString(Qt::ISODate)}};
-        for (auto variable = it->variables.begin(); variable != it->variables.end(); ++variable) {
-            if (values.contains(variable.key())) continue;
-            const QJsonObject definition = variable.value().toObject();
-            const QString value = QInputDialog::getText(this, QStringLiteral("模板变量"), variable.key(), QLineEdit::Normal, definition.value(QStringLiteral("default")).toString(), &ok);
-            if (!ok || (definition.value(QStringLiteral("required")).toBool() && value.trimmed().isEmpty())) return;
-            values.insert(variable.key(), value);
-        }
-        const QString content = TemplateService::applyVariables(it->content, values);
-        const qint64 id = noteManager_->createNote(title.trimmed(), content);
-        if (id > 0) { loadNotes(); Note note = noteManager_->getNote(id); const int tab = noteTabManager_->openNote(id, note.title, note.content); refreshCompletionWords(noteTabManager_->editorAt(tab)); } });
-
     QMenu* aiMenu = menuBar_->addMenu(QStringLiteral("AI 写作"));
     aiController_->attachMenu(aiMenu);
 
@@ -754,12 +512,9 @@ void MainWindow::setupConnections()
                                  QStringLiteral("MyBase - Markdown 笔记\n版本 %1\n\n简约而不简单")
                                      .arg(QCoreApplication::applicationVersion())); });
 
-    connect(searchLineEdit_, &QLineEdit::textChanged, this, &MainWindow::onSearchTextChanged);
     connect(noteListView_, &QListView::clicked, this, &MainWindow::onNoteSelected);
     connect(tagTreeView_, &TagTreeView::tagSelectionChanged,
             this, &MainWindow::onTagSelectionChanged);
-    connect(tagMatchModeCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
-            this, &MainWindow::runSearch);
     connect(outlineView_, &QTreeView::clicked, this, [this](const QModelIndex& index)
             {
         if (!noteTabManager_ || !index.isValid()) {
@@ -841,11 +596,7 @@ void MainWindow::setupConnections()
                 });
         connect(noteTabManager_, &NoteTabManager::tabClosed, this, [this](qint64 noteId)
                 {
-            if (collaborationClient_ && noteId == collaborationNoteId_) {
-                collaborationClient_->leave(); collaborationClient_ = nullptr; collaborationNoteId_ = -1;
-                QObject::disconnect(collaborationCursorConnection_);
-                statusBar_->showMessage(QStringLiteral("协作笔记标签页已关闭，协作已断开"), 5000);
-            } });
+            collaborationController_->handleTabClosed(noteId); });
     }
 }
 
@@ -853,7 +604,7 @@ void MainWindow::loadNotes()
 {
     if (noteListModel_)
     {
-        noteListModel_->refresh();
+        noteListModel_->setItems(noteManager_->noteListItems());
         statusBar_->showMessage(QString("Loaded %1 notes").arg(noteListModel_->rowCount()));
     }
 }
@@ -1003,74 +754,12 @@ void MainWindow::onOpenEncryptedNotes()
     dialog->exec();
 }
 
-void MainWindow::onSearchTextChanged(const QString& text)
-{
-    Q_UNUSED(text);
-    runSearch();
-}
-
 void MainWindow::onTagSelectionChanged(const QVector<qint64>& tagIds)
 {
-    selectedTagIds_.clear();
-    for (qint64 tagId : tagIds)
+    if (searchController_)
     {
-        if (tagId > 0)
-        {
-            selectedTagIds_.insert(tagId);
-        }
+        searchController_->setTagSelection(tagIds);
     }
-    runSearch();
-}
-
-void MainWindow::runSearch()
-{
-    const QString query = searchLineEdit_ ? searchLineEdit_->text().trimmed() : QString();
-    if (!searchEngine_)
-    {
-        return;
-    }
-    if (query.isEmpty() && selectedTagIds_.isEmpty())
-    {
-        ++searchRequestId_;
-        if (noteListModel_)
-        {
-            noteListView_->setModel(noteListModel_);
-            noteListModel_->refresh();
-        }
-        return;
-    }
-
-    const quint64 requestId = ++searchRequestId_;
-    for (auto it = activeSearchFutures_.begin(); it != activeSearchFutures_.end();)
-    {
-        if (it->isFinished())
-        {
-            it = activeSearchFutures_.erase(it);
-        }
-        else
-        {
-            ++it;
-        }
-    }
-
-    const TagMatchMode matchMode = static_cast<TagMatchMode>(
-        tagMatchModeCombo_->currentData().toInt());
-    QFuture<QVector<SearchResult>> future = searchEngine_->combinedSearchAsync(
-        query, selectedTagIds_, matchMode);
-    activeSearchFutures_.append(future);
-
-    auto* watcher = new QFutureWatcher<QVector<SearchResult>>(this);
-    connect(watcher, &QFutureWatcher<QVector<SearchResult>>::finished, this, [this, watcher, requestId]()
-            {
-        const QVector<SearchResult> results = watcher->result();
-        watcher->deleteLater();
-        if (requestId != searchRequestId_) {
-            return;
-        }
-        searchResultModel_->setResults(results);
-        noteListView_->setModel(searchResultModel_);
-        statusBar_->showMessage(QStringLiteral("找到 %1 条笔记").arg(results.size())); });
-    watcher->setFuture(future);
 }
 
 void MainWindow::onNoteSelected(const QModelIndex& index)
@@ -1154,9 +843,26 @@ void MainWindow::refreshCompletionWords(NoteEditor* editor)
     editor->setNoteTitleCompletionWords(noteTitles);
 }
 
+NoteEditor* MainWindow::openNoteEditor(qint64 noteId)
+{
+    if (!noteTabManager_ || noteId <= 0)
+        return nullptr;
+    int tab = noteTabManager_->findTabByNoteId(noteId);
+    if (tab < 0)
+    {
+        const Note note = noteManager_->getNote(noteId);
+        if (note.id <= 0)
+            return nullptr;
+        tab = noteTabManager_->openNote(note.id, note.title, note.content);
+        refreshCompletionWords(noteTabManager_->editorAt(tab));
+    }
+    noteTabManager_->setCurrentIndex(tab);
+    return noteTabManager_->editorAt(tab);
+}
+
 void MainWindow::onCurrentTabChanged(int index)
 {
-    if (!pendingNoteContent_.isEmpty())
+    if (autoSaveService_ && autoSaveService_->hasPendingSaves())
         flushPendingSaves();
     if (!noteTabManager_ || !tagManager_)
     {
@@ -1164,6 +870,10 @@ void MainWindow::onCurrentTabChanged(int index)
     }
 
     NoteEditor* editor = noteTabManager_->editorAt(index);
+    if (collaborationController_)
+    {
+        collaborationController_->handleTabSwitched(editor ? editor->currentNoteId() : -1);
+    }
     refreshCompletionWords(editor);
     if (editor && editor->currentNoteId() > 0)
     {
@@ -1177,107 +887,11 @@ void MainWindow::onCurrentTabChanged(int index)
     }
 }
 
-void MainWindow::startCollaboration()
-{
-    NoteEditor* editor = noteTabManager_ ? noteTabManager_->currentEditor() : nullptr;
-    if (!editor || editor->currentNoteId() <= 0)
-    {
-        QMessageBox::information(this, QStringLiteral("实时协作"), QStringLiteral("请先打开一篇笔记。"));
-        return;
-    }
-    const qint64 noteId = editor->currentNoteId();
-    const Note note = noteManager_->getNote(noteId);
-    if (note.isEncrypted || encryptedNotesOpen_.contains(noteId))
-    {
-        QMessageBox::warning(this, QStringLiteral("实时协作受限"), QStringLiteral("加密笔记禁止参与实时协作。"));
-        return;
-    }
-    if (collaborationClient_)
-    {
-        QMessageBox::information(this, QStringLiteral("实时协作"), QStringLiteral("请先断开当前协作会话。"));
-        return;
-    }
-    const QString address = QInputDialog::getText(this, QStringLiteral("实时协作"), QStringLiteral("WebSocket 服务地址（ws:// 或 wss://）"), QLineEdit::Normal, QStringLiteral("ws://127.0.0.1:8765"));
-    if (address.isEmpty())
-        return;
-    const QString room = QInputDialog::getText(this, QStringLiteral("实时协作"), QStringLiteral("房间 ID"));
-    if (room.isEmpty())
-        return;
-    const QString token = QInputDialog::getText(this, QStringLiteral("实时协作"), QStringLiteral("一次性/可撤销邀请令牌"), QLineEdit::Password);
-    if (token.isEmpty())
-        return;
-    const QString name = QInputDialog::getText(this, QStringLiteral("实时协作"), QStringLiteral("显示名称"), QLineEdit::Normal, QCoreApplication::applicationName());
-    if (name.isEmpty())
-        return;
-    const auto confirm = QMessageBox::warning(this, QStringLiteral("确认同步笔记内容"),
-                                              QStringLiteral("笔记内容及后续编辑将同步至配置的协作服务器，并由服务端持久化。请确认该服务器可信。加密笔记不允许协作。"),
-                                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (confirm != QMessageBox::Yes)
-        return;
-    auto* client = &applicationContext_->collaboration();
-    if (!collaborationSignalsConnected_)
-    {
-        connect(client, &CollaborationClient::statusMessage, this, [this](const QString& message)
-                { statusBar_->showMessage(message, 7000); });
-        connect(client, &CollaborationClient::connected, this, [this]
-                { statusBar_->showMessage(QStringLiteral("实时协作已连接")); });
-        connect(client, &CollaborationClient::disconnected, this, [this]
-                {
-        statusBar_->showMessage(QStringLiteral("协作连接已断开，正在等待重连"));
-        if (noteTabManager_ && collaborationNoteId_ > 0) {
-            if (NoteEditor* target = noteTabManager_->editorAt(noteTabManager_->findTabByNoteId(collaborationNoteId_))) {
-                target->setReadOnly(false);
-                target->clearRemoteSelections();
-            }
-        }
-        remoteCollaborationPeers_.clear(); });
-        connect(client, &CollaborationClient::roleChanged, this, [this](bool readOnly)
-                {
-        if (noteTabManager_) if (NoteEditor* target = noteTabManager_->editorAt(noteTabManager_->findTabByNoteId(collaborationNoteId_))) target->setReadOnly(readOnly); });
-        connect(client, &CollaborationClient::membersChanged, this, [this](const QStringList& members)
-                {
-        QSet<QString> current;
-        for (const QString& member : members) current.insert(member);
-        if (noteTabManager_) if (NoteEditor* target = noteTabManager_->editorAt(noteTabManager_->findTabByNoteId(collaborationNoteId_))) {
-            for (const QString& peer : remoteCollaborationPeers_) if (!current.contains(peer)) target->removeRemoteSelection(peer);
-        }
-        remoteCollaborationPeers_ = current;
-        statusBar_->showMessage(QStringLiteral("协作在线成员：%1").arg(members.size()), 5000); });
-        connect(client, &CollaborationClient::remoteCursor, this, [this](const QString& peer, const QString& name, int anchor, int position)
-                {
-        if (noteTabManager_) if (NoteEditor* target = noteTabManager_->editorAt(noteTabManager_->findTabByNoteId(collaborationNoteId_))) target->setRemoteSelection(peer, name, anchor, position); });
-        connect(client, &CollaborationClient::markdownChanged, this, [this](const QString& markdown)
-                {
-        if (!noteTabManager_) return;
-        NoteEditor* target = noteTabManager_->editorAt(noteTabManager_->findTabByNoteId(collaborationNoteId_));
-        if (!target || target->content() == markdown) return;
-        applyingRemoteCollaborationEdit_ = true;
-        target->setContent(markdown);
-        applyingRemoteCollaborationEdit_ = false; });
-        collaborationSignalsConnected_ = true;
-    }
-    collaborationNoteId_ = noteId;
-    collaborationClient_ = client;
-    QString error;
-    if (!client->join(QUrl(address), room, token, name, editor->content(), note.isEncrypted, true, &error))
-    {
-        collaborationClient_ = nullptr;
-        collaborationNoteId_ = -1;
-        QMessageBox::warning(this, QStringLiteral("无法加入协作"), error);
-        return;
-    }
-    QObject::disconnect(collaborationCursorConnection_);
-    collaborationCursorConnection_ = connect(editor, &NoteEditor::cursorSelectionChanged, client, [client](int anchor, int position)
-                                             { client->sendCursor(anchor, position); });
-}
-
 void MainWindow::onTabContentChanged(qint64 noteId, const QString& content)
 {
-    if (collaborationClient_ && noteId == collaborationNoteId_ && !applyingRemoteCollaborationEdit_)
+    if (collaborationController_)
     {
-        QString collaborationError;
-        if (!collaborationClient_->setLocalMarkdown(content, &collaborationError))
-            statusBar_->showMessage(collaborationError, 5000);
+        collaborationController_->forwardLocalEdit(noteId, content);
     }
     if (!noteManager_ || noteId <= 0)
     {
@@ -1288,10 +902,9 @@ void MainWindow::onTabContentChanged(qint64 noteId, const QString& content)
         statusBar_->showMessage(QStringLiteral("加密笔记仅在内存中编辑；请在加密笔记管理中显式保存"));
         return;
     }
-    pendingNoteContent_.insert(noteId, content);
-    if (autoSaveTimer_)
+    if (autoSaveService_)
     {
-        autoSaveTimer_->start();
+        autoSaveService_->scheduleSave(noteId, content);
     }
     statusBar_->showMessage(QStringLiteral("有未保存的更改…"));
     if (tagManager_ && noteTabManager_)
@@ -1304,71 +917,11 @@ void MainWindow::onTabContentChanged(qint64 noteId, const QString& content)
     }
 }
 
-void MainWindow::onHeadingCreated(const QString& headingText)
-{
-    if (!tagManager_ || !noteTabManager_)
-    {
-        return;
-    }
-
-    NoteEditor* editor = noteTabManager_->currentEditor();
-    if (!editor)
-    {
-        return;
-    }
-
-    qint64 noteId = editor->currentNoteId();
-    if (noteId <= 0)
-    {
-        return;
-    }
-
-    // 移除笔记的所有现有标签
-    QVector<Tag> currentTags = tagManager_->getNoteTags(noteId);
-    for (const Tag& tag : currentTags)
-    {
-        tagManager_->removeTagFromNote(noteId, tag.id);
-    }
-
-    // 检查标题是否已作为标签存在
-    qint64 tagId = tagManager_->findTagIdByName(headingText);
-    if (tagId == -1)
-    {
-        // 创建新标签
-        tagId = tagManager_->createTag(headingText);
-    }
-
-    if (tagId > 0)
-    {
-        // 将标签添加到笔记
-        tagManager_->addTagToNote(noteId, tagId);
-    }
-}
-
-void MainWindow::onTagSelected(const QModelIndex& index)
-{
-    if (!tagManager_ || !noteManager_)
-    {
-        return;
-    }
-
-    qint64 tagId = index.data(Qt::UserRole + 1).toLongLong();
-    QVector<qint64> noteIds = tagManager_->filterNotesByTag(tagId);
-
-    statusBar_->showMessage(QString("Found %1 notes with selected tag").arg(noteIds.size()));
-}
-
-void MainWindow::onSearchResultsReceived(const QList<SearchResult>& results)
-{
-    statusBar_->showMessage(QString("Found %1 search results").arg(results.size()));
-}
-
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    ++searchRequestId_;
-    for (QFuture<QVector<SearchResult>>& future : activeSearchFutures_)
+    if (searchController_)
     {
-        future.waitForFinished();
+        searchController_->shutdown();
     }
     const bool saved = flushPendingSaves();
     if (!saved)
@@ -1382,40 +935,38 @@ void MainWindow::closeEvent(QCloseEvent* event)
             event->ignore();
             return;
         }
-        pendingNoteContent_.clear();
+        autoSaveService_->discardPendingSaves();
     }
     saveSessionState();
     saveWindowState();
-    applicationContext_->settings().qSettings().setValue(QStringLiteral("session/unclean"), false);
-    applicationContext_->settings().qSettings().sync();
+    sessionService_->markSessionClean();
     event->accept();
 }
 
 void MainWindow::saveWindowState()
 {
-    QSettings& settings = applicationContext_->settings().qSettings();
-    settings.setValue("geometry", saveGeometry());
-    settings.setValue("windowState", saveState());
-    settings.setValue("splitterState", mainSplitter_->saveState());
-    settings.sync();
+    AppSettings& settings = context_.settings();
+    settings.setWindowGeometry(saveGeometry());
+    settings.setWindowLayoutState(saveState());
+    settings.setSplitterState(mainSplitter_->saveState());
 }
 
 void MainWindow::restoreWindowState()
 {
-    QSettings& settings = applicationContext_->settings().qSettings();
-    QByteArray geometry = settings.value("geometry").toByteArray();
+    AppSettings& settings = context_.settings();
+    const QByteArray geometry = settings.windowGeometry();
     if (!geometry.isEmpty())
     {
         restoreGeometry(geometry);
     }
 
-    QByteArray windowState = settings.value("windowState").toByteArray();
+    const QByteArray windowState = settings.windowLayoutState();
     if (!windowState.isEmpty())
     {
         restoreState(windowState);
     }
 
-    QByteArray splitterState = settings.value("splitterState").toByteArray();
+    const QByteArray splitterState = settings.splitterState();
     if (!splitterState.isEmpty() && mainSplitter_)
     {
         mainSplitter_->restoreState(splitterState);
@@ -1437,32 +988,8 @@ void MainWindow::refreshOutline(const QString& markdown)
 
 bool MainWindow::flushPendingSaves()
 {
-    if (autoSaveTimer_)
-    {
-        autoSaveTimer_->stop();
-    }
-    bool success = true;
-    const auto pending = pendingNoteContent_;
-    for (auto it = pending.cbegin(); it != pending.cend(); ++it)
-    {
-        Note note = noteManager_ ? noteManager_->getNote(it.key()) : Note();
-        if (encryptedNotesOpen_.contains(it.key()))
-        {
-            pendingNoteContent_.remove(it.key());
-            continue;
-        }
-        if (note.id == -1 || (note.content != it.value() &&
-                              !noteManager_->updateNote(it.key(), note.title, it.value())))
-        {
-            success = false;
-            continue;
-        }
-        if (pendingNoteContent_.value(it.key()) == it.value())
-        {
-            pendingNoteContent_.remove(it.key());
-        }
-    }
-    if (success && pendingNoteContent_.isEmpty() && statusBar_)
+    const bool success = autoSaveService_ ? autoSaveService_->flushPendingSaves() : true;
+    if (success && autoSaveService_ && !autoSaveService_->hasPendingSaves() && statusBar_)
     {
         statusBar_->showMessage(QStringLiteral("已保存"));
     }
@@ -1473,99 +1000,53 @@ bool MainWindow::flushPendingSaves()
     return success;
 }
 
-void MainWindow::saveSessionState()
+SessionSnapshot MainWindow::collectSessionSnapshot()
 {
-    QSettings& settings = applicationContext_->settings().qSettings();
-    settings.setValue(QStringLiteral("session/query"), searchLineEdit_->text());
-    settings.setValue(QStringLiteral("session/tagMatchMode"), tagMatchModeCombo_->currentIndex());
-    settings.beginWriteArray(QStringLiteral("session/selectedTags"));
-    int tagIndex = 0;
-    for (qint64 tagId : selectedTagIds_)
+    SessionSnapshot snapshot;
+    if (searchController_)
     {
-        settings.setArrayIndex(tagIndex++);
-        settings.setValue(QStringLiteral("id"), tagId);
+        snapshot.query = searchController_->searchText();
+        snapshot.tagMatchModeIndex = searchController_->tagMatchModeIndex();
+        snapshot.selectedTags = searchController_->selectedTagIds();
     }
-    settings.endArray();
-    settings.beginWriteArray(QStringLiteral("session/openNotes"));
-    int savedIndex = 0;
-    qint64 activeNoteId = -1;
-    for (int i = 0; i < noteTabManager_->tabCount(); ++i)
+    if (noteTabManager_)
     {
-        const qint64 noteId = noteTabManager_->noteIdAt(i);
-        if (noteId <= 0 || encryptedNotesOpen_.contains(noteId))
-            continue;
-        NoteEditor* editor = noteTabManager_->editorAt(i);
-        if (!editor)
-            continue;
-        settings.setArrayIndex(savedIndex++);
-        settings.setValue(QStringLiteral("id"), noteId);
-        settings.setValue(QStringLiteral("cursor"), editor->cursorPosition());
-        settings.setValue(QStringLiteral("scroll"), editor->verticalScrollPosition());
-        settings.setValue(QStringLiteral("selectionStart"), editor->selectionStart());
-        settings.setValue(QStringLiteral("selectionEnd"), editor->selectionEnd());
-        settings.setValue(QStringLiteral("mode"), editor->editorModeValue());
-        if (i == noteTabManager_->currentIndex())
-            activeNoteId = noteId;
-    }
-    settings.endArray();
-    settings.setValue(QStringLiteral("session/activeNote"), activeNoteId);
-    settings.beginWriteArray(QStringLiteral("session/pendingDrafts"));
-    int draftIndex = 0;
-    for (auto it = pendingNoteContent_.cbegin(); it != pendingNoteContent_.cend(); ++it)
-    {
-        if (encryptedNotesOpen_.contains(it.key()))
-            continue;
-        const Note note = noteManager_->getNote(it.key());
-        if (note.id <= 0 || note.isEncrypted || note.isDeleted)
-            continue;
-        settings.setArrayIndex(draftIndex++);
-        settings.remove(QStringLiteral("content"));
-        settings.remove(QStringLiteral("contentProtected"));
-        settings.setValue(QStringLiteral("id"), it.key());
-        QString protectionError;
-        const QByteArray protectedDraft = SessionState::protectDraft(it.value(), &protectionError);
-        if (!protectedDraft.isEmpty())
+        for (int i = 0; i < noteTabManager_->tabCount(); ++i)
         {
-            settings.setValue(QStringLiteral("contentProtected"), protectedDraft);
-        }
-        else if (statusBar_)
-        {
-            statusBar_->showMessage(QStringLiteral("未保存草稿无法安全持久化：%1").arg(protectionError), 8000);
+            const qint64 noteId = noteTabManager_->noteIdAt(i);
+            if (noteId <= 0 || encryptedNotesOpen_.contains(noteId))
+                continue;
+            NoteEditor* editor = noteTabManager_->editorAt(i);
+            if (!editor)
+                continue;
+            SessionTabState tab;
+            tab.noteId = noteId;
+            tab.cursor = editor->cursorPosition();
+            tab.scroll = editor->verticalScrollPosition();
+            tab.selectionStart = editor->selectionStart();
+            tab.selectionEnd = editor->selectionEnd();
+            tab.mode = editor->editorModeValue();
+            snapshot.openNotes.append(tab);
+            if (i == noteTabManager_->currentIndex())
+                snapshot.activeNoteId = noteId;
         }
     }
-    settings.endArray();
-    settings.sync();
+    if (autoSaveService_)
+        snapshot.drafts = autoSaveService_->pendingContents();
+    return snapshot;
 }
 
-void MainWindow::restoreSessionState()
+void MainWindow::saveSessionState()
 {
-    QSettings& settings = applicationContext_->settings().qSettings();
-    const bool recoverUncleanSession = settings.value(QStringLiteral("session/unclean"), false).toBool();
-    if (recoverUncleanSession)
-    {
-        const auto choice = QMessageBox::question(this, QStringLiteral("恢复上次会话"),
-                                                  QStringLiteral("检测到上次 MyBase 未正常退出。是否恢复上次打开的笔记、位置、筛选及未保存草稿？"),
-                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-        if (choice == QMessageBox::No)
-        {
-            settings.remove(QStringLiteral("session/openNotes"));
-            settings.remove(QStringLiteral("session/pendingDrafts"));
-            settings.remove(QStringLiteral("session/activeNote"));
-            settings.remove(QStringLiteral("session/query"));
-            settings.remove(QStringLiteral("session/selectedTags"));
-            settings.remove(QStringLiteral("session/tagMatchMode"));
-        }
-    }
-    searchLineEdit_->setText(settings.value(QStringLiteral("session/query")).toString());
-    tagMatchModeCombo_->setCurrentIndex(settings.value(QStringLiteral("session/tagMatchMode"), 0).toInt());
-    const int selectedTagCount = settings.beginReadArray(QStringLiteral("session/selectedTags"));
-    QSet<qint64> restoredTagIds;
-    for (int i = 0; i < selectedTagCount; ++i)
-    {
-        settings.setArrayIndex(i);
-        restoredTagIds.insert(settings.value(QStringLiteral("id"), -1).toLongLong());
-    }
-    settings.endArray();
+    if (sessionService_)
+        sessionService_->saveSnapshot(collectSessionSnapshot());
+}
+
+void MainWindow::applySessionSnapshot(const SessionSnapshot& snapshot)
+{
+    searchController_->setSearchText(snapshot.query);
+    searchController_->setTagMatchModeIndex(snapshot.tagMatchModeIndex);
+    searchController_->setSelectedTags(snapshot.selectedTags);
     std::function<void(const QModelIndex&)> restoreTagSelection = [&](const QModelIndex& parent)
     {
         QAbstractItemModel* model = tagTreeView_->model();
@@ -1573,7 +1054,7 @@ void MainWindow::restoreSessionState()
         {
             const QModelIndex index = model->index(row, 0, parent);
             const qint64 tagId = index.data(Qt::UserRole + 1).toLongLong();
-            if (restoredTagIds.contains(tagId))
+            if (snapshot.selectedTags.contains(tagId))
             {
                 tagTreeView_->selectionModel()->select(index, QItemSelectionModel::Select | QItemSelectionModel::Rows);
             }
@@ -1581,49 +1062,36 @@ void MainWindow::restoreSessionState()
         }
     };
     restoreTagSelection(QModelIndex());
-    QMap<qint64, QString> recoveryDrafts;
-    if (recoverUncleanSession)
+    for (const SessionTabState& tab : snapshot.openNotes)
     {
-        const int draftCount = settings.beginReadArray(QStringLiteral("session/pendingDrafts"));
-        for (int i = 0; i < draftCount; ++i)
-        {
-            settings.setArrayIndex(i);
-            const qint64 noteId = settings.value(QStringLiteral("id"), -1).toLongLong();
-            bool draftOk = false;
-            const QString content = SessionState::unprotectDraft(settings.value(QStringLiteral("contentProtected")).toByteArray(), &draftOk);
-            if (noteId > 0 && draftOk)
-                recoveryDrafts.insert(noteId, content);
-        }
-        settings.endArray();
-    }
-    const qint64 activeNoteId = settings.value(QStringLiteral("session/activeNote"), -1).toLongLong();
-    const int count = settings.beginReadArray(QStringLiteral("session/openNotes"));
-    for (int i = 0; i < count; ++i)
-    {
-        settings.setArrayIndex(i);
-        const qint64 noteId = settings.value(QStringLiteral("id"), -1).toLongLong();
-        Note note = noteManager_->getNote(noteId);
+        Note note = noteManager_->getNote(tab.noteId);
         if (note.id <= 0 || note.isDeleted || note.isEncrypted)
             continue;
         const int tabIndex = noteTabManager_->openNote(note.id, note.title, note.content);
         if (NoteEditor* editor = noteTabManager_->editorAt(tabIndex))
         {
-            if (recoveryDrafts.contains(note.id))
+            if (snapshot.drafts.contains(note.id))
             {
-                editor->setContent(recoveryDrafts.value(note.id));
-                pendingNoteContent_.insert(note.id, recoveryDrafts.value(note.id));
+                editor->setContent(snapshot.drafts.value(note.id));
+                autoSaveService_->scheduleSave(note.id, snapshot.drafts.value(note.id));
             }
-            editor->restoreNavigationState(settings.value(QStringLiteral("cursor")).toInt(),
-                                           settings.value(QStringLiteral("scroll")).toInt(),
-                                           settings.value(QStringLiteral("selectionStart"), -1).toInt(),
-                                           settings.value(QStringLiteral("selectionEnd"), -1).toInt(),
-                                           settings.value(QStringLiteral("mode"), 0).toInt());
+            editor->restoreNavigationState(tab.cursor, tab.scroll, tab.selectionStart, tab.selectionEnd, tab.mode);
         }
-        if (note.id == activeNoteId)
+        if (note.id == snapshot.activeNoteId)
             noteTabManager_->setCurrentIndex(tabIndex);
     }
-    settings.endArray();
-    if (!pendingNoteContent_.isEmpty() && autoSaveTimer_)
-        autoSaveTimer_->start();
-    runSearch();
+    searchController_->runSearch();
+}
+
+void MainWindow::restoreSessionState()
+{
+    if (sessionService_->isUncleanShutdown())
+    {
+        const auto choice = QMessageBox::question(this, QStringLiteral("恢复上次会话"),
+                                                  QStringLiteral("检测到上次 MyBase 未正常退出。是否恢复上次打开的笔记、位置、筛选及未保存草稿？"),
+                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (choice == QMessageBox::No)
+            sessionService_->clearSavedSession();
+    }
+    applySessionSnapshot(sessionService_->loadSnapshot());
 }

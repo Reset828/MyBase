@@ -1,15 +1,16 @@
 #include "applicationcontext.h"
 
 #include <QDebug>
-#include "contentdelivery.h"
 
 ApplicationContext::ApplicationContext(const QString& databasePath)
     : databasePath_(databasePath),
       database_(),
-      noteManager_(database_.noteRepository()),
+      noteManager_(database_.noteRepository(), &database_.noteTagRepository()),
       tagManager_(database_.tagRepository(), database_.noteTagRepository()),
       searchEngine_(database_.searchRepository()),
-      localFeatures_(database_.connection()),
+      templateService_(database_.templateRepository()),
+      bookmarkService_(database_.bookmarkRepository()),
+      revisionService_(database_.revisionRepository()),
       collaboration_(databasePath + QStringLiteral(".collaboration-queue"))
 {
 }
@@ -25,7 +26,7 @@ bool ApplicationContext::initialize()
     {
         return false;
     }
-    TemplateService::seedBuiltInTemplates(database_.connection());
+    templateService_.seedBuiltInTemplates();
 
     ai_.setEndpoint(settings_.aiEndpoint());
     ai_.setModel(settings_.aiModel());

@@ -3,14 +3,21 @@
 
 #include <QObject>
 #include "note.h"
+#include "noteentry.h"
 #include "repositories.h"
+
+class INoteTagRepository;
 
 class NoteManager : public QObject
 {
     Q_OBJECT
 
 public:
-    explicit NoteManager(INoteRepository& noteRepository, QObject* parent = nullptr);
+    explicit NoteManager(INoteRepository& noteRepository, INoteTagRepository* noteTagRepository = nullptr,
+                         QObject* parent = nullptr);
+
+    // 列表查询入口：集中过滤已删除和加密笔记并汇总标签。
+    QVector<NoteListItem> noteListItems();
 
     qint64 createNote(const QString& title, const QString& content);
     bool updateNote(qint64 noteId, const QString& title, const QString& content);
@@ -42,6 +49,7 @@ signals:
 
 private:
     INoteRepository& noteRepository_;
+    INoteTagRepository* noteTagRepository_ = nullptr;
 };
 
 #endif // NOTEMANAGER_H

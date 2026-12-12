@@ -11,7 +11,8 @@ class QDialog;
 class QMainWindow;
 class QMenu;
 class QTextEdit;
-class ApplicationContext;
+class AppSettings;
+class AiWritingService;
 class NoteEditor;
 
 // AI 写作菜单的完整交互：接口配置、模型选择、请求发起、流式预览与结果应用。
@@ -22,7 +23,7 @@ public:
     using CurrentEditorFn = std::function<NoteEditor*()>;
     using IsEncryptedOpenFn = std::function<bool(qint64)>;
 
-    AiMenuController(ApplicationContext& context, QMainWindow& window,
+    AiMenuController(AiWritingService& ai, AppSettings& settings, QMainWindow& window,
                      CurrentEditorFn currentEditor, IsEncryptedOpenFn isEncryptedOpen,
                      QObject* parent = nullptr);
 
@@ -32,7 +33,8 @@ private:
     void resetRequestState();
     void clearStreamUi();
 
-    ApplicationContext& context_;
+    AiWritingService& ai_;
+    AppSettings& settings_;
     QMainWindow& window_;
     CurrentEditorFn currentEditor_;
     IsEncryptedOpenFn isEncryptedOpen_;

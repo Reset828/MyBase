@@ -11,6 +11,9 @@
 #include "tag.h"
 #include "repositories.h"
 #include "sqliterepositories.h"
+#include "sqlitetemplaterepository.h"
+#include "sqlitebookmarkrepository.h"
+#include "sqliterevisionrepository.h"
 
 class DatabaseManager : public IKnowledgeRepository, public ISearchRepository
 {
@@ -45,6 +48,18 @@ public:
     ISearchRepository& searchRepository()
     {
         return searchRepository_;
+    }
+    ITemplateRepository& templateRepository()
+    {
+        return templateRepository_;
+    }
+    IBookmarkRepository& bookmarkRepository()
+    {
+        return bookmarkRepository_;
+    }
+    IRevisionRepository& revisionRepository()
+    {
+        return revisionRepository_;
     }
 
     qint64 insertNote(const Note& note) override;
@@ -93,6 +108,9 @@ private:
     SqliteTagRepository tagRepository_;
     SqliteNoteTagRepository noteTagRepository_;
     SqliteSearchRepository searchRepository_;
+    SqliteTemplateRepository templateRepository_;
+    SqliteBookmarkRepository bookmarkRepository_;
+    SqliteRevisionRepository revisionRepository_;
     bool initialized_ = false;
 };
 

@@ -7,9 +7,7 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QSet>
-#include <QMap>
 #include <QPointer>
-#include <QTimer>
 #include <QMenuBar>
 #include <QToolBar>
 #include <QStatusBar>
@@ -17,10 +15,9 @@
 #include <QLabel>
 #include <QCloseEvent>
 #include <QSettings>
-#include <QFuture>
 #include <QVector>
 #include <memory>
-#include "applicationcontext.h"
+#include "sessionservice.h"
 #include "notemanager.h"
 #include "tagmanager.h"
 #include "searchengine.h"
@@ -32,19 +29,24 @@
 #include "notetabmanager.h"
 #include "trashdialog.h"
 #include "themestylesheet.h"
-#include "collaboration/collaboration_client.h"
 
 class AiMenuController;
+class TemplateController;
+class BookmarkController;
+class CollaborationController;
+class SearchController;
+class AutoSaveService;
+class ApplicationContext;
 
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(ApplicationContext& context, QWidget* parent = nullptr);
     ~MainWindow();
 
-    bool initialize(const QString& dbPath);
+    void initialize();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -55,13 +57,8 @@ private slots:
     void onEncryptNote();
     void onOpenEncryptedNotes();
     void onOpenTrash();
-    void onSearchTextChanged(const QString& text);
     void onNoteSelected(const QModelIndex& index);
-    void onHeadingCreated(const QString& headingText);
-    void onTagSelected(const QModelIndex& index);
-    void onSearchResultsReceived(const QList<SearchResult>& results);
     void onTagSelectionChanged(const QVector<qint64>& tagIds);
-    void runSearch();
     void onCurrentTabChanged(int index);
     void onTabContentChanged(qint64 noteId, const QString& content);
 
@@ -71,15 +68,19 @@ private:
     void setupToolBar();
     void setupStatusBar();
     void setupConnections();
+    void createControllers();
     void refreshCompletionWords(NoteEditor* editor);
+    NoteEditor* openNoteEditor(qint64 noteId);
     void loadNotes();
     void saveWindowState();
     void restoreWindowState();
+    SessionSnapshot collectSessionSnapshot();
+    void applySessionSnapshot(const SessionSnapshot& snapshot);
     void saveSessionState();
     void restoreSessionState();
     void refreshOutline(const QString& markdown);
 
-    std::unique_ptr<ApplicationContext> applicationContext_;
+    ApplicationContext& context_;
     NoteManager* noteManager_;
     TagManager* tagManager_;
     SearchEngine* searchEngine_;
@@ -100,7 +101,6 @@ private:
     QVBoxLayout* centerLayout_;
     QLineEdit* searchLineEdit_;
     QComboBox* tagMatchModeCombo_;
-    QSet<qint64> selectedTagIds_;
     QListView* noteListView_;
     SearchResultModel* searchResultModel_;
     NoteListModel* noteListModel_;
@@ -117,21 +117,15 @@ private:
     QAction* actionExit_;
     QAction* actionAbout_;
 
-    QVector<QFuture<QVector<SearchResult>>> activeSearchFutures_;
-    quint64 searchRequestId_ = 0;
-    QTimer* autoSaveTimer_ = nullptr;
-    QTimer* sessionSnapshotTimer_ = nullptr;
-    QMap<qint64, QString> pendingNoteContent_;
     QSet<qint64> encryptedNotesOpen_;
     AiMenuController* aiController_ = nullptr;
-    CollaborationClient* collaborationClient_ = nullptr;
-    qint64 collaborationNoteId_ = -1;
-    bool applyingRemoteCollaborationEdit_ = false;
-    bool collaborationSignalsConnected_ = false;
-    QSet<QString> remoteCollaborationPeers_;
-    QMetaObject::Connection collaborationCursorConnection_;
+    TemplateController* templateController_ = nullptr;
+    BookmarkController* bookmarkController_ = nullptr;
+    CollaborationController* collaborationController_ = nullptr;
+    SearchController* searchController_ = nullptr;
+    AutoSaveService* autoSaveService_ = nullptr;
+    SessionService* sessionService_ = nullptr;
     bool flushPendingSaves();
-    void startCollaboration();
 };
 
 #endif // MAINWINDOW_H
