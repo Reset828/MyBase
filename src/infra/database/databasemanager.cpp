@@ -1,416 +1,43 @@
-﻿#include "databasemanager.h"
-#include "databaseschema.h"
-#include <QSqlQuery>
-#include <QSqlError>
-#include <QDebug>
-#include <QMutexLocker>
-#include <QDateTime>
-#include <QFile>
-#include <QFileInfo>
-#include <QDir>
-#include <QUuid>
-#include <QVariant>
-
-namespace
-{
-bool hasValidSqliteIntegrity(const QString& databasePath)
-{
-    const QString connectionName = QStringLiteral("mybase-validate-%1")
-                                       .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    bool valid = false;
-    {
-        QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
-        database.setDatabaseName(databasePath);
-        if (database.open())
-        {
-            QSqlQuery query(database);
-            if (query.exec(QStringLiteral("PRAGMA integrity_check")) && query.next())
-            {
-                valid = query.value(0).toString() == QStringLiteral("ok") && !query.next();
-            }
-            database.close();
-        }
-    }
-    QSqlDatabase::removeDatabase(connectionName);
-    return valid;
-}
-
-bool removeSqliteSidecars(const QString& databasePath)
-{
-    const QStringList sidecars = {
-        databasePath + QStringLiteral("-wal"),
-        databasePath + QStringLiteral("-shm")};
-    for (const QString& sidecar : sidecars)
-    {
-        if (QFile::exists(sidecar) && !QFile::remove(sidecar))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-} // namespace
+#include "databasemanager.h"
+#include "mysqlsearchrepository.h"
 
 DatabaseManager::DatabaseManager(const QString& connectionName)
     : connectionName_(connectionName),
       noteRepository_(db_, dbMutex_),
       tagRepository_(db_, dbMutex_),
       noteTagRepository_(db_, dbMutex_),
-      searchRepository_(db_, dbMutex_, databasePath_),
       templateRepository_(db_, dbMutex_),
       bookmarkRepository_(db_, dbMutex_),
-      revisionRepository_(db_, dbMutex_)
+      revisionRepository_(db_, dbMutex_),
+      workOrderRepository_(db_, dbMutex_)
 {
 }
 
 DatabaseManager::~DatabaseManager()
 {
-    if (db_.isOpen())
-    {
-        db_.close();
-    }
-    db_ = QSqlDatabase();
-    if (QSqlDatabase::contains(connectionName_))
-    {
-        QSqlDatabase::removeDatabase(connectionName_);
-    }
-}
-
-bool DatabaseManager::backupDatabase(const QString& backupPath)
-{
-    QMutexLocker locker(&dbMutex_);
-
-    if (!db_.isOpen())
-    {
-        qCritical() << "Database is not open for backup";
-        return false;
-    }
-
-    QString sourcePath = db_.databaseName();
-    if (!QFile::exists(sourcePath))
-    {
-        qCritical() << "Source database file does not exist:" << sourcePath;
-        return false;
-    }
-
-    QDir backupDir = QFileInfo(backupPath).absoluteDir();
-    if (!backupDir.exists())
-    {
-        if (!backupDir.mkpath("."))
-        {
-            qCritical() << "Failed to create backup directory:" << backupDir.absolutePath();
-            return false;
-        }
-    }
-
-    QSqlQuery backupQuery(db_);
-    QString escapedPath = backupPath;
-    escapedPath.replace("'", "''");
-    QString sql = "VACUUM INTO '" + escapedPath + "'";
-    if (!backupQuery.exec(sql))
-    {
-        qCritical() << "Failed to backup database:" << backupQuery.lastError().text();
-        return false;
-    }
-
-    return QFile::exists(backupPath);
-}
-
-bool DatabaseManager::restoreDatabase(const QString& backupPath)
-{
-    QMutexLocker locker(&dbMutex_);
-
-    if (!QFile::exists(backupPath))
-    {
-        qCritical() << "Backup file does not exist:" << backupPath;
-        return false;
-    }
-
-    if (!db_.isOpen())
-    {
-        qCritical() << "Database is not open for restore";
-        return false;
-    }
-
-    QString targetPath = db_.databaseName();
-    const QString canonicalTargetPath = QFileInfo(targetPath).canonicalFilePath();
-    const QString canonicalBackupPath = QFileInfo(backupPath).canonicalFilePath();
-    if (!canonicalTargetPath.isEmpty() && canonicalTargetPath == canonicalBackupPath)
-    {
-        qCritical() << "Cannot restore a database from itself:" << backupPath;
-        return false;
-    }
-
-    const QString restorePath = targetPath + QStringLiteral(".restore-%1")
-                                                 .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QString previousPath = targetPath + QStringLiteral(".previous-%1")
-                                                  .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    if (!QFile::copy(backupPath, restorePath))
-    {
-        qCritical() << "Failed to stage database backup:" << backupPath << "->" << restorePath;
-        return false;
-    }
-
-    if (!hasValidSqliteIntegrity(restorePath))
-    {
-        qCritical() << "Refusing to restore an invalid SQLite database:" << backupPath;
-        QFile::remove(restorePath);
-        return false;
-    }
-
-    {
-        QSqlQuery checkpointQuery(db_);
-        if (!checkpointQuery.exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE)")) ||
-            !checkpointQuery.next() || checkpointQuery.value(0).toInt() != 0)
-        {
-            qCritical() << "Failed to checkpoint database before restore:" << checkpointQuery.lastError().text();
-            QFile::remove(restorePath);
-            return false;
-        }
-    }
-
+    if (db_.connectionName() != connectionName_)
+        return;
     db_.close();
-    auto reopenCurrentDatabase = [this]()
-    {
-        if (!db_.open())
-        {
-            return false;
-        }
-        if (!configureConnection())
-        {
-            db_.close();
-            return false;
-        }
-        return true;
-    };
-
-    if (!removeSqliteSidecars(targetPath))
-    {
-        qCritical() << "Failed to clear SQLite sidecar files before restore:" << targetPath;
-        reopenCurrentDatabase();
-        QFile::remove(restorePath);
-        return false;
-    }
-
-    if (!QFile::rename(targetPath, previousPath))
-    {
-        qCritical() << "Failed to preserve the current database before restore:" << targetPath;
-        reopenCurrentDatabase();
-        QFile::remove(restorePath);
-        return false;
-    }
-
-    if (!QFile::rename(restorePath, targetPath))
-    {
-        qCritical() << "Failed to install staged database backup:" << restorePath;
-        const bool originalRestored = QFile::rename(previousPath, targetPath);
-        if (originalRestored && !reopenCurrentDatabase())
-        {
-            qCritical() << "Failed to reopen the original database after restore rollback:" << db_.lastError().text();
-        }
-        QFile::remove(restorePath);
-        return false;
-    }
-
-    if (!reopenCurrentDatabase())
-    {
-        qCritical() << "Failed to open restored database:" << db_.lastError().text();
-        db_.close();
-        removeSqliteSidecars(targetPath);
-        const QString failedRestorePath = targetPath + QStringLiteral(".failed-%1")
-                                                           .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        bool movedFailedRestore = QFile::rename(targetPath, failedRestorePath);
-        if (!movedFailedRestore)
-        {
-            movedFailedRestore = QFile::remove(targetPath);
-        }
-        const bool originalRestored = movedFailedRestore && QFile::rename(previousPath, targetPath);
-        if (originalRestored)
-        {
-            reopenCurrentDatabase();
-        }
-        else
-        {
-            qCritical() << "Failed to restore the original database after rollback:" << previousPath;
-        }
-        if (movedFailedRestore)
-        {
-            QFile::remove(failedRestorePath);
-        }
-        return false;
-    }
-
-    if (!QFile::remove(previousPath))
-    {
-        qWarning() << "Restored database successfully but could not remove previous database:" << previousPath;
-    }
-    return true;
+    db_ = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connectionName_);
 }
 
-bool DatabaseManager::initialize(const QString& dbPath)
+bool DatabaseManager::initializeMySql(const MySqlSettings& settings, QString& error)
 {
-    QMutexLocker locker(&dbMutex_);
-
-    if (initialized_ && db_.isOpen() && db_.databaseName() == dbPath)
+    if (initialized_)
     {
-        return true;
-    }
-
-    initialized_ = false;
-    if (db_.isOpen())
-    {
-        db_.close();
-    }
-    if (QSqlDatabase::contains(connectionName_))
-    {
-        db_ = QSqlDatabase();
-        QSqlDatabase::removeDatabase(connectionName_);
-    }
-
-    db_ = QSqlDatabase::addDatabase("QSQLITE", connectionName_);
-    db_.setDatabaseName(dbPath);
-
-    if (!db_.open())
-    {
-        qCritical() << "Failed to open database:" << db_.lastError().text();
+        error = QStringLiteral("当前工作区已经打开。");
         return false;
     }
-    databasePath_ = dbPath;
-
-    if (!configureConnection())
-    {
-        db_.close();
-        databasePath_.clear();
+    QString id;
+    int tokenSize = 0;
+    if (!settings.open(db_, connectionName_, error, &id, &tokenSize))
         return false;
-    }
-
-    if (!createTablesInternal())
-    {
-        qCritical() << "Failed to create tables";
-        db_.close();
-        databasePath_.clear();
-        return false;
-    }
-
-    if (!createFTS5IndexInternal())
-    {
-        qCritical() << "Failed to create FTS5 index";
-        db_.close();
-        databasePath_.clear();
-        return false;
-    }
-
+    mysql_ = settings;
+    mysql_.workspaceId = id;
+    mysql_.indexedTokenSize = tokenSize;
+    searchRepository_ = std::make_unique<MySqlSearchRepository>(mysql_);
     initialized_ = true;
-    return true;
-}
-
-bool DatabaseManager::configureConnection()
-{
-    QSqlQuery query(db_);
-    const QStringList pragmas = {
-        QStringLiteral("PRAGMA foreign_keys = ON"),
-        QStringLiteral("PRAGMA journal_mode = WAL"),
-        QStringLiteral("PRAGMA synchronous = NORMAL"),
-        QStringLiteral("PRAGMA busy_timeout = 5000")};
-
-    for (const QString& pragma : pragmas)
-    {
-        if (!query.exec(pragma))
-        {
-            qCritical() << "Failed to configure SQLite:" << pragma << query.lastError().text();
-            return false;
-        }
-    }
-    return true;
-}
-
-bool DatabaseManager::createTables()
-{
-    QMutexLocker locker(&dbMutex_);
-    return createTablesInternal();
-}
-
-bool DatabaseManager::createTablesInternal()
-{
-    bool migrationRequired = false;
-    if (!DatabaseSchema::migrationRequired(db_, migrationRequired))
-    {
-        return false;
-    }
-
-    if (migrationRequired && QFileInfo(databasePath_).size() > 0)
-    {
-        const QString backupPath = databasePath_ + QStringLiteral(".pre-migration-%1-%2.db")
-                                                       .arg(DatabaseSchema::CurrentVersion)
-                                                       .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        QSqlQuery backupQuery(db_);
-        QString escapedPath = backupPath;
-        escapedPath.replace(QLatin1Char('\''), QStringLiteral("''"));
-        if (!backupQuery.exec(QStringLiteral("VACUUM INTO '%1'").arg(escapedPath)))
-        {
-            qCritical() << "Failed to create pre-migration backup:" << backupQuery.lastError().text();
-            return false;
-        }
-    }
-
-    return DatabaseSchema::migrate(db_);
-}
-
-bool DatabaseManager::createFTS5Index()
-{
-    QMutexLocker locker(&dbMutex_);
-    return createFTS5IndexInternal();
-}
-
-bool DatabaseManager::createFTS5IndexInternal()
-{
-    QSqlQuery query(db_);
-
-    const QString createFTS5Table = R"(
-        CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-            note_id UNINDEXED,
-            title,
-            content,
-            tokenize='unicode61 remove_diacritics 2'
-        )
-    )";
-
-    const QString createTriggerInsert = R"(
-        CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
-            INSERT INTO notes_fts(note_id, title, content)
-            VALUES (new.id, new.title, new.content);
-        END
-    )";
-
-    const QString createTriggerDelete = R"(
-        CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
-            DELETE FROM notes_fts WHERE note_id = old.id;
-        END
-    )";
-
-    const QString createTriggerUpdate = R"(
-        CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes BEGIN
-            DELETE FROM notes_fts WHERE note_id = old.id;
-            INSERT INTO notes_fts(note_id, title, content)
-            VALUES (new.id, new.title, new.content);
-        END
-    )";
-
-    const QStringList sqlStatements = {
-        createFTS5Table,
-        createTriggerInsert,
-        createTriggerDelete,
-        createTriggerUpdate};
-
-    for (const QString& sql : sqlStatements)
-    {
-        if (!query.exec(sql))
-        {
-            qCritical() << "Failed to execute FTS5 SQL:" << query.lastError().text();
-            return false;
-        }
-    }
-
     return true;
 }
 
@@ -534,15 +161,23 @@ QVector<Tag> DatabaseManager::getTagsForNote(qint64 noteId)
     return noteTagRepository_.getTagsForNote(noteId);
 }
 
-QVector<SearchResult> DatabaseManager::searchNotes(const QString& ftsQuery, int snippetContextLength)
+SearchOutcome DatabaseManager::query(const QString& keywords, const QSet<qint64>& tagIds,
+                                     TagMatchMode mode, int contextLength)
 {
-    return searchRepository_.searchNotes(ftsQuery, snippetContextLength);
+    if (!searchRepository_)
+        return {{}, QStringLiteral("尚未连接工作区。")};
+    return searchRepository_->query(keywords, tagIds, mode, contextLength);
 }
 
-QVector<SearchResult> DatabaseManager::searchNotesByTags(const QString& ftsQuery,
+QVector<SearchResult> DatabaseManager::searchNotes(const QString& keywords, int snippetContextLength)
+{
+    return query(keywords, {}, TagMatchMode::And, snippetContextLength).items;
+}
+
+QVector<SearchResult> DatabaseManager::searchNotesByTags(const QString& keywords,
                                                          const QSet<qint64>& tagIds,
                                                          TagMatchMode matchMode,
                                                          int snippetContextLength)
 {
-    return searchRepository_.searchNotesByTags(ftsQuery, tagIds, matchMode, snippetContextLength);
+    return query(keywords, tagIds, matchMode, snippetContextLength).items;
 }

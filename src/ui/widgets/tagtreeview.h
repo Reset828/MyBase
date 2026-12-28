@@ -22,6 +22,9 @@ public:
     void showTagHierarchy();
     void showNoteHeadings(const QString& markdown);
 
+public slots:
+    void onNewRootTag();
+
 signals:
     void tagSelected(qint64 tagId);
     void tagSelectionChanged(const QVector<qint64>& tagIds);
@@ -40,7 +43,6 @@ private slots:
     void onDeleteTag();
     void onMergeTag();
     void onNewSubTag();
-    void onNewRootTag();
 
 private:
     void setupContextMenu();

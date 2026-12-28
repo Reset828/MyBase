@@ -3,8 +3,12 @@
 
 # CMake and native build output.
 /build/
+/build-*/
 /out/
 cmake-build-*/
+/_deps/
+/Testing/
+/.cmake/api/
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
@@ -21,11 +25,15 @@ qrc_*.cpp
 
 # IDE and local tooling state.
 /.vs/
+/.vscode/
 /.qtcreator/
 /.qt/
 /.codegraph/
 /.automerge-inspect/
+/.screenshots/
 .idea/
+__pycache__/
+*.py[cod]
 *.user
 *.user.*
 *.suo
@@ -33,10 +41,19 @@ qrc_*.cpp
 *.VC.VC.opendb
 
 # Rust build artifacts.
-/target/
-**/target/
+target/
 
 # Local application data, collaboration databases, backups, and logs.
+/.local/
+/backups/
+/installers/
+/TeamDemo/
+/mybase_team*.sql
+*.msi
+*.msix
+*.dump
+*.sql.gz
+collaboration-queue.*.json
 *.db
 *.db-shm
 *.db-wal
@@ -46,6 +63,9 @@ qrc_*.cpp
 *.sqlite-shm
 *.sqlite-wal
 *.sqlite-journal
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
 *.backup
 *.bak
 *.log
@@ -56,12 +76,28 @@ qrc_*.cpp
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.dsn
+.mylogin.cnf
+/my.ini
+/my.cnf
+
+# Personal drafts and unrelated files in the local workspace.
+/docs/benchmarks/*-resume.md
+/install.cmd
+/register.py
 
 # Compiled binaries and debug symbols.
 *.exe
 *.dll
 *.lib
 *.obj
+*.o
+*.exp
+*.pch
 *.pdb
 *.ilk
 *.a

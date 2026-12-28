@@ -1,4 +1,5 @@
-#include "sqliterepositories.h"
+#include "sqlrepositories.h"
+#include "legacyftsquery.h"
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QMutexLocker>
@@ -102,7 +103,7 @@ QVector<SearchResult> SqliteSearchRepository::searchNotes(const QString& ftsQuer
         "INNER JOIN notes n ON n.id = notes_fts.note_id "
         "WHERE n.is_deleted = 0 AND notes_fts MATCH :ftsQuery "
         "ORDER BY score ASC"));
-    query.bindValue(QStringLiteral(":ftsQuery"), ftsQuery);
+    query.bindValue(QStringLiteral(":ftsQuery"), legacyFtsQuery(ftsQuery));
     query.bindValue(QStringLiteral(":context"), qBound(1, snippetContextLength, 200));
 
     if (!query.exec())
@@ -196,7 +197,7 @@ QVector<SearchResult> SqliteSearchRepository::searchNotesByTags(const QString& f
     query.prepare(sql);
     if (hasQuery)
     {
-        query.bindValue(QStringLiteral(":ftsQuery"), ftsQuery);
+        query.bindValue(QStringLiteral(":ftsQuery"), legacyFtsQuery(ftsQuery));
         query.bindValue(QStringLiteral(":context"), qBound(1, snippetContextLength, 200));
     }
     for (int i = 0; i < orderedTagIds.size(); ++i)

@@ -29,6 +29,7 @@ struct SessionSnapshot
     QVector<SessionTabState> openNotes;
     qint64 activeNoteId = -1;
     QMap<qint64, QString> drafts;
+    QMap<qint64, qint64> draftRevisions;
 };
 
 // 会话快照：异常退出标记、打开笔记、筛选状态与未保存草稿的持久化与恢复，沿用既有设置键名与数据格式。
@@ -43,7 +44,7 @@ public:
     bool isUncleanShutdown() const;
     void clearSavedSession();
 
-    void saveSnapshot(const SessionSnapshot& snapshot);
+    bool saveSnapshot(const SessionSnapshot& snapshot);
     SessionSnapshot loadSnapshot() const;
 
     // 周期性把 provider 提供的快照写入设置。

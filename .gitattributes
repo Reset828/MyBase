@@ -1,0 +1,2 @@
+# A blank context line in a unified diff consists of one literal space.
+docs/benchmarks/*.patch text eol=lf whitespace=-blank-at-eol

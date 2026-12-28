@@ -1,5 +1,6 @@
 #include "templatecontroller.h"
 
+#include "core/projectpaths.h"
 #include "templateservice.h"
 #include "notetemplate.h"
 #include "notemanager.h"
@@ -276,7 +277,7 @@ void TemplateController::manageTemplates()
 
 void TemplateController::importTemplate()
 {
-    const QString path = QFileDialog::getOpenFileName(dialogParent_, QStringLiteral("导入模板"), QString(), QStringLiteral("MyBase 模板 (*.json)"));
+    const QString path = QFileDialog::getOpenFileName(dialogParent_, QStringLiteral("导入模板"), QString(), QStringLiteral("笔记模板 (*.json)"));
     if (path.isEmpty())
         return;
     QFile file(path);
@@ -307,7 +308,9 @@ void TemplateController::exportTemplate()
                                  [&name](const NoteTemplate& item) { return item.name == name; });
     if (it == items.cend())
         return;
-    const QString path = QFileDialog::getSaveFileName(dialogParent_, QStringLiteral("导出模板"), name + QStringLiteral(".json"), QStringLiteral("JSON (*.json)"));
+    const QString path = QFileDialog::getSaveFileName(dialogParent_, QStringLiteral("导出模板"),
+                                                      ProjectPaths::suggestedExportPath(name + QStringLiteral(".json")),
+                                                      QStringLiteral("JSON (*.json)"));
     if (path.isEmpty())
         return;
     if (QFileInfo::exists(path) &&

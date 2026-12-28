@@ -6,14 +6,18 @@
 #include <QDateTime>
 #include <QDebug>
 #include "collaboration_server.h"
+#include "core/projectpaths.h"
 
 int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("MyBaseCollaborationServer"));
+    app.setApplicationName(QStringLiteral("MaintFlowCollaborationServer"));
+    const QDir local = ProjectPaths::localDirectory();
     QCommandLineParser parser;
     parser.addHelpOption();
-    QCommandLineOption databaseOption({QStringLiteral("d"), QStringLiteral("database")}, QStringLiteral("SQLite collaboration store"), QStringLiteral("path"), QStringLiteral("mybase-collaboration.db"));
+    QCommandLineOption databaseOption({QStringLiteral("d"), QStringLiteral("database")},
+                                      QStringLiteral("SQLite collaboration store"), QStringLiteral("path"),
+                                      local.filePath(QStringLiteral("server/mybase-collaboration.db")));
     QCommandLineOption addressOption({QStringLiteral("a"), QStringLiteral("address")}, QStringLiteral("Bind address (default loopback only)"), QStringLiteral("address"), QStringLiteral("127.0.0.1"));
     QCommandLineOption portOption({QStringLiteral("p"), QStringLiteral("port")}, QStringLiteral("WebSocket port"), QStringLiteral("port"), QStringLiteral("8765"));
     QCommandLineOption inviteRoomOption(QStringLiteral("create-invite"), QStringLiteral("Create a revocable invitation for room ID"), QStringLiteral("room"));
@@ -33,8 +37,17 @@ int main(int argc, char* argv[])
     const QHostAddress address(parser.value(addressOption));
     if (!portOk || port == 0 || port > 65535 || address.isNull())
         return 2;
+    if (!ProjectPaths::configureTemporaryDirectory(local))
+    {
+        qCritical().noquote() << "Cannot use project temporary directory:" << local.filePath(QStringLiteral("tmp"));
+        return 1;
+    }
     const QString dbPath = QFileInfo(parser.value(databaseOption)).absoluteFilePath();
-    QDir().mkpath(QFileInfo(dbPath).absolutePath());
+    if (!QDir().mkpath(QFileInfo(dbPath).absolutePath()))
+    {
+        qCritical().noquote() << "Cannot create collaboration store directory:" << QFileInfo(dbPath).absolutePath();
+        return 1;
+    }
     CollaborationServer server(dbPath);
     QObject::connect(&server, &CollaborationServer::errorOccurred, &app, [](const QString& error)
                      { qCritical().noquote() << error; });
@@ -75,6 +88,6 @@ int main(int argc, char* argv[])
         qCritical().noquote() << error;
         return 1;
     }
-    qInfo().noquote() << "MyBase collaboration server listening on" << address.toString() << server.serverPort();
+    qInfo().noquote() << "MaintFlow collaboration server listening on" << address.toString() << server.serverPort();
     return app.exec();
 }

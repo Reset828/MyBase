@@ -16,7 +16,9 @@ public:
         TitleRole,
         SnippetRole,
         RelevanceScoreRole,
-        ModifiedTimeRole
+        ModifiedTimeRole,
+        TimestampRole,
+        DetailRole
     };
 
     explicit SearchResultModel(QObject* parent = nullptr);

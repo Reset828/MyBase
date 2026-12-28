@@ -176,19 +176,11 @@ private:
     QAction* actionPreview_;
     QAction* actionWebPreview_;
     QAction* actionSplit_;
-    QAction* actionCodeBlock_;
-    QAction* actionTable_;
-    QAction* actionLink_;
-    QAction* actionImage_;
-    QAction* actionList_;
-    QAction* actionOrderedList_;
-    QAction* actionBlockQuote_;
 
     QSplitter* splitter_;
     QWidget* editorContainer_;
     QWidget* previewContainer_;
     QWidget* webPreviewContainer_;
-    QWidget* welcomeWidget_;
 
     QMenu* formatMenu_;
     QAction* actionPlainText_;

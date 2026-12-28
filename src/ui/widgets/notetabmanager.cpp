@@ -1,5 +1,4 @@
 #include "notetabmanager.h"
-#include <QMessageBox>
 
 NoteTabManager::NoteTabManager(QWidget* parent)
     : QTabWidget(parent)
@@ -26,9 +25,6 @@ int NoteTabManager::openNote(qint64 noteId, const QString& title, const QString&
     int index = addTab(editor, title);
     setCurrentIndex(index);
 
-    tabIndexToNoteId_[index] = noteId;
-    noteIdToTabIndex_[noteId] = index;
-
     connect(editor, &NoteEditor::contentChanged, this, [this, noteId](qint64 id, const QString& content)
             { emit tabContentChanged(noteId, content); });
 
@@ -47,31 +43,13 @@ void NoteTabManager::closeTab(int index)
         return;
     }
 
-    qint64 noteId = tabIndexToNoteId_.value(index, -1);
+    const qint64 noteId = noteIdAt(index);
     if (noteId != -1)
-    {
-        noteIdToTabIndex_.remove(noteId);
         emit tabClosed(noteId);
-    }
 
     QWidget* widget = this->widget(index);
     removeTab(index);
     delete widget;
-
-    tabIndexToNoteId_.clear();
-    for (int i = 0; i < count(); ++i)
-    {
-        NoteEditor* editor = qobject_cast<NoteEditor*>(this->widget(i));
-        if (editor)
-        {
-            qint64 nid = editor->currentNoteId();
-            if (nid != -1)
-            {
-                tabIndexToNoteId_[i] = nid;
-                noteIdToTabIndex_[nid] = i;
-            }
-        }
-    }
 }
 
 void NoteTabManager::closeAllTabs()
@@ -93,12 +71,19 @@ void NoteTabManager::closeNote(qint64 noteId)
 
 qint64 NoteTabManager::noteIdAt(int index) const
 {
-    return tabIndexToNoteId_.value(index, -1);
+    const auto* editor = editorAt(index);
+    return editor ? editor->currentNoteId() : -1;
 }
 
 int NoteTabManager::findTabByNoteId(qint64 noteId) const
 {
-    return noteIdToTabIndex_.value(noteId, -1);
+    // 标签页可拖动，直接按当前控件顺序定位，避免维护两份会过期的索引。
+    for (int index = 0; index < count(); ++index)
+    {
+        if (noteIdAt(index) == noteId)
+            return index;
+    }
+    return -1;
 }
 
 NoteEditor* NoteTabManager::editorAt(int index) const
@@ -118,7 +103,7 @@ int NoteTabManager::tabCount() const
 
 bool NoteTabManager::isNoteOpen(qint64 noteId) const
 {
-    return noteIdToTabIndex_.contains(noteId);
+    return findTabByNoteId(noteId) >= 0;
 }
 
 void NoteTabManager::onTabChanged(int index)

@@ -5,7 +5,7 @@
 #include "noteeditor.h"
 
 #include <QAction>
-#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMenu>
@@ -122,7 +122,7 @@ void CollaborationController::start()
     const QString token = QInputDialog::getText(dialogParent_, QStringLiteral("实时协作"), QStringLiteral("一次性/可撤销邀请令牌"), QLineEdit::Password);
     if (token.isEmpty())
         return;
-    const QString name = QInputDialog::getText(dialogParent_, QStringLiteral("实时协作"), QStringLiteral("显示名称"), QLineEdit::Normal, QCoreApplication::applicationName());
+    const QString name = QInputDialog::getText(dialogParent_, QStringLiteral("实时协作"), QStringLiteral("显示名称"), QLineEdit::Normal, QGuiApplication::applicationDisplayName());
     if (name.isEmpty())
         return;
     const auto confirm = QMessageBox::warning(dialogParent_, QStringLiteral("确认同步笔记内容"),

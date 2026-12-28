@@ -3,9 +3,35 @@
 #include <QRegularExpression>
 #include <QRegularExpressionMatch>
 #include <QHash>
+#include <QStringView>
 
 namespace
 {
+// Each pass matches the immutable input. Earlier replacements must not shift later matches.
+template <typename Render>
+QString renderMatches(const QString& source, const QRegularExpression& pattern, Render render)
+{
+    auto matches = pattern.globalMatch(source);
+    if (!matches.hasNext())
+        return source;
+
+    QString result;
+    result.reserve(source.size());
+    qsizetype cursor = 0;
+    while (matches.hasNext())
+    {
+        const auto match = matches.next();
+        result += QStringView(source).mid(cursor, match.capturedStart() - cursor);
+        result += render(match);
+        // List, table and quote patterns may consume the separator before the next block.
+        if (match.capturedView().endsWith(QLatin1Char('\n')) && !result.endsWith(QLatin1Char('\n')))
+            result += QLatin1Char('\n');
+        cursor = match.capturedEnd();
+    }
+    result += QStringView(source).mid(cursor);
+    return result;
+}
+
 QString headingSlug(const QString& heading)
 {
     QString slug = heading.trimmed().toLower();
@@ -51,39 +77,16 @@ QString MarkdownHtmlRenderer::renderInlineHtml(const QString& text)
 
 QString MarkdownHtmlRenderer::renderHeadersToHTML(const QString& markdown)
 {
-    QString result = markdown;
-    QRegularExpression headerRe(R"(^#{1,6}\s+.+$)", QRegularExpression::MultilineOption);
-    QRegularExpressionMatchIterator it = headerRe.globalMatch(result);
-
-    while (it.hasNext())
-    {
-        QRegularExpressionMatch match = it.next();
-        QString line = match.captured();
-        int level = 0;
-        for (QChar c : line)
-        {
-            if (c == '#')
-                level++;
-            else
-                break;
-        }
-        QString content = line.mid(level).trimmed();
-        QString html = QString("<h%1>%2</h%1>").arg(level).arg(renderInlineHtml(content));
-        result.replace(match.capturedStart(), match.capturedLength(), html);
-    }
-
-    return result;
+    QRegularExpression headerRe(R"(^(#{1,6})[ \t]+(.+)$)", QRegularExpression::MultilineOption);
+    return renderMatches(markdown, headerRe, [this](const QRegularExpressionMatch& match) {
+        return QString("<h%1>%2</h%1>").arg(match.capturedLength(1)).arg(renderInlineHtml(match.captured(2).trimmed()));
+    });
 }
 
 QString MarkdownHtmlRenderer::renderListsToHTML(const QString& markdown)
 {
-    QString result = markdown;
-
-    QRegularExpression unorderedRe(R"((?:^[-*+]\s+.+$\n?)+)", QRegularExpression::MultilineOption);
-    QRegularExpressionMatchIterator it = unorderedRe.globalMatch(result);
-    while (it.hasNext())
-    {
-        QRegularExpressionMatch match = it.next();
+    QRegularExpression unorderedRe(R"((?:^[-*+][ \t]+.+$\n?)+)", QRegularExpression::MultilineOption);
+    const QString unordered = renderMatches(markdown, unorderedRe, [this](const QRegularExpressionMatch& match) {
         QString block = match.captured();
         QStringList lines = block.split('\n', Qt::SkipEmptyParts);
         QString html = "<ul>\n";
@@ -105,14 +108,11 @@ QString MarkdownHtmlRenderer::renderListsToHTML(const QString& markdown)
             }
         }
         html += "</ul>";
-        result.replace(match.capturedStart(), match.capturedLength(), html);
-    }
+        return html;
+    });
 
-    QRegularExpression orderedRe(R"((?:^\d+\.\s+.+$\n?)+)", QRegularExpression::MultilineOption);
-    it = orderedRe.globalMatch(result);
-    while (it.hasNext())
-    {
-        QRegularExpressionMatch match = it.next();
+    QRegularExpression orderedRe(R"((?:^\d+\.[ \t]+.+$\n?)+)", QRegularExpression::MultilineOption);
+    return renderMatches(unordered, orderedRe, [this](const QRegularExpressionMatch& match) {
         QString block = match.captured();
         QStringList lines = block.split('\n', Qt::SkipEmptyParts);
         QString html = "<ol>\n";
@@ -122,21 +122,14 @@ QString MarkdownHtmlRenderer::renderListsToHTML(const QString& markdown)
             html += QString("<li>%1</li>\n").arg(renderInlineHtml(content));
         }
         html += "</ol>";
-        result.replace(match.capturedStart(), match.capturedLength(), html);
-    }
-
-    return result;
+        return html;
+    });
 }
 
 QString MarkdownHtmlRenderer::renderCodeBlocksToHTML(const QString& markdown)
 {
-    QString result = markdown;
     QRegularExpression codeRe(R"(```(\w*)\s*\n([\s\S]*?)```)", QRegularExpression::MultilineOption);
-    QRegularExpressionMatchIterator it = codeRe.globalMatch(result);
-
-    while (it.hasNext())
-    {
-        QRegularExpressionMatch match = it.next();
+    return renderMatches(markdown, codeRe, [](const QRegularExpressionMatch& match) {
         QString lang = match.captured(1).trimmed();
         QString code = match.captured(2);
         if (code.endsWith('\n'))
@@ -148,27 +141,19 @@ QString MarkdownHtmlRenderer::renderCodeBlocksToHTML(const QString& markdown)
         QString langClass = lang.isEmpty() ? QString() : QString(" class=\"language-%1\"").arg(lang.toLower());
         QString langLabel = lang.isEmpty() ? QString() : QString("<span class=\"code-lang\">%1</span>").arg(lang.toLower());
 
-        QString html = QString("<div class=\"code-block\">%4<pre><code%1>%2</code></pre></div>").arg(langClass, code, lang, langLabel);
-        result.replace(match.capturedStart(), match.capturedLength(), html);
-    }
-
-    return result;
+        return QString("<div class=\"code-block\">%3<pre><code%1>%2</code></pre></div>").arg(langClass, code, langLabel);
+    });
 }
 
 QString MarkdownHtmlRenderer::renderTablesToHTML(const QString& markdown)
 {
-    QString result = markdown;
     QRegularExpression tableRe(R"((?:^\|.+\|(?:\n|$))+)", QRegularExpression::MultilineOption);
-    QRegularExpressionMatchIterator it = tableRe.globalMatch(result);
-
-    while (it.hasNext())
-    {
-        QRegularExpressionMatch match = it.next();
+    return renderMatches(markdown, tableRe, [this](const QRegularExpressionMatch& match) {
         QString block = match.captured();
         QStringList lines = block.split('\n', Qt::SkipEmptyParts);
 
         if (lines.size() < 2)
-            continue;
+            return block;
 
         QRegularExpression separatorRe(R"(^[\s\-:|]+$)");
 
@@ -193,21 +178,14 @@ QString MarkdownHtmlRenderer::renderTablesToHTML(const QString& markdown)
             html += "</tr>\n";
         }
         html += "</tbody>\n</table>";
-        result.replace(match.capturedStart(), match.capturedLength(), html);
-    }
-
-    return result;
+        return html;
+    });
 }
 
 QString MarkdownHtmlRenderer::renderBlockquotesToHTML(const QString& markdown)
 {
-    QString result = markdown;
-    QRegularExpression blockquoteRe(R"((?:^>\s+.+$\n?)+)", QRegularExpression::MultilineOption);
-    QRegularExpressionMatchIterator it = blockquoteRe.globalMatch(result);
-
-    while (it.hasNext())
-    {
-        QRegularExpressionMatch match = it.next();
+    QRegularExpression blockquoteRe(R"((?:^>[ \t]+.+$\n?)+)", QRegularExpression::MultilineOption);
+    return renderMatches(markdown, blockquoteRe, [this](const QRegularExpressionMatch& match) {
         QString block = match.captured();
         QStringList lines = block.split('\n', Qt::SkipEmptyParts);
         QString content;
@@ -215,11 +193,8 @@ QString MarkdownHtmlRenderer::renderBlockquotesToHTML(const QString& markdown)
         {
             content += line.mid(line.indexOf('>') + 1).trimmed() + "\n";
         }
-        QString html = QString("<blockquote>%1</blockquote>").arg(renderInlineHtml(content.trimmed()));
-        result.replace(match.capturedStart(), match.capturedLength(), html);
-    }
-
-    return result;
+        return QString("<blockquote>%1</blockquote>").arg(renderInlineHtml(content.trimmed()));
+    });
 }
 
 QString MarkdownHtmlRenderer::renderHorizontalRulesToHTML(const QString& markdown)
@@ -233,27 +208,47 @@ QString MarkdownHtmlRenderer::renderHorizontalRulesToHTML(const QString& markdow
 
 QString MarkdownHtmlRenderer::renderParagraphsToHTML(const QString& markdown)
 {
-    QString result = markdown;
-    QStringList lines = result.split('\n');
+    const QStringList lines = markdown.split('\n');
     QString processed;
     QString paragraph;
-
-    for (const QString& line : lines)
-    {
-        if (line.trimmed().isEmpty() && !paragraph.isEmpty())
+    QString blockEnd;
+    const auto flushParagraph = [&]() {
+        if (!paragraph.isEmpty())
         {
             processed += QString("<p>%1</p>\n").arg(renderInlineHtml(paragraph.trimmed()));
             paragraph.clear();
         }
-        else if (line.startsWith("<h") || line.startsWith("<ul") || line.startsWith("<ol") ||
-                 line.startsWith("<pre") || line.startsWith("<table") || line.startsWith("<blockquote") ||
-                 line.startsWith("<hr"))
+    };
+
+    for (const QString& line : lines)
+    {
+        // Keep generated block interiors intact, including <li> rows and blank lines in code.
+        if (blockEnd.isEmpty())
         {
-            if (!paragraph.isEmpty())
-            {
-                processed += QString("<p>%1</p>\n").arg(renderInlineHtml(paragraph.trimmed()));
-                paragraph.clear();
-            }
+            if (line == "<ul>")
+                blockEnd = QStringLiteral("</ul>");
+            else if (line == "<ol>")
+                blockEnd = QStringLiteral("</ol>");
+            else if (line == "<table>")
+                blockEnd = QStringLiteral("</table>");
+            else if (line.startsWith("<div class=\"code-block\">"))
+                blockEnd = QStringLiteral("</code></pre></div>");
+            else if (line.startsWith("<blockquote>"))
+                blockEnd = QStringLiteral("</blockquote>");
+        }
+        if (!blockEnd.isEmpty())
+        {
+            flushParagraph();
+            processed += line + "\n";
+            if (line.contains(blockEnd))
+                blockEnd.clear();
+        }
+        else if (line.trimmed().isEmpty())
+            flushParagraph();
+        else if (line.startsWith("<h") || line.startsWith("<ul") || line.startsWith("<ol") ||
+                 line.startsWith("<pre") || line.startsWith("<table") || line.startsWith("<blockquote"))
+        {
+            flushParagraph();
             processed += line + "\n";
         }
         else
@@ -262,11 +257,7 @@ QString MarkdownHtmlRenderer::renderParagraphsToHTML(const QString& markdown)
         }
     }
 
-    if (!paragraph.isEmpty())
-    {
-        processed += QString("<p>%1</p>\n").arg(renderInlineHtml(paragraph.trimmed()));
-    }
-
+    flushParagraph();
     return processed;
 }
 

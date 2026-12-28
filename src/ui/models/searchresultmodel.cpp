@@ -37,8 +37,7 @@ SearchResult SearchResultModel::resultAt(int row) const
 
 int SearchResultModel::rowCount(const QModelIndex& parent) const
 {
-    Q_UNUSED(parent);
-    return results_.size();
+    return parent.isValid() ? 0 : results_.size();
 }
 
 QVariant SearchResultModel::data(const QModelIndex& index, int role) const
@@ -52,8 +51,16 @@ QVariant SearchResultModel::data(const QModelIndex& index, int role) const
 
     switch (role)
     {
+    case Qt::UserRole:
     case NoteIdRole:
         return result.noteId;
+    case TimestampRole:
+        return result.modifiedTime.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+    case DetailRole:
+    {
+        QString plainText = result.snippet;
+        return plainText.remove(QStringLiteral("<b>")).remove(QStringLiteral("</b>")).simplified();
+    }
     case TitleRole:
         return result.title;
     case SnippetRole:
@@ -79,5 +86,7 @@ QHash<int, QByteArray> SearchResultModel::roleNames() const
     roles[SnippetRole] = "snippet";
     roles[RelevanceScoreRole] = "relevanceScore";
     roles[ModifiedTimeRole] = "modifiedTime";
+    roles[TimestampRole] = "timestamp";
+    roles[DetailRole] = "detail";
     return roles;
 }

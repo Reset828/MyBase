@@ -11,8 +11,22 @@ NoteManager::NoteManager(INoteRepository& noteRepository, INoteTagRepository* no
 
 QVector<NoteListItem> NoteManager::noteListItems()
 {
+    return visibleNotes(noteTagRepository_ ? NoteListFields::MetadataWithTags : NoteListFields::Metadata);
+}
+
+QVector<NoteListItem> NoteManager::noteTitles()
+{
+    return visibleNotes(NoteListFields::Titles);
+}
+
+QVector<NoteListItem> NoteManager::visibleNotes(NoteListFields fields)
+{
+    if (const auto items = noteRepository_.getVisibleNoteList(fields))
+        return *items;
+
     QVector<NoteListItem> items;
     const QVector<Note> notes = noteRepository_.getAllNotes(false);
+    items.reserve(notes.size());
     for (const Note& note : notes)
     {
         if (note.isDeleted || note.isEncrypted)
@@ -20,8 +34,9 @@ QVector<NoteListItem> NoteManager::noteListItems()
         NoteListItem item;
         item.id = note.id;
         item.title = note.title;
-        item.modifiedTime = note.modifiedTime;
-        if (noteTagRepository_)
+        if (fields != NoteListFields::Titles)
+            item.modifiedTime = note.modifiedTime;
+        if (fields == NoteListFields::MetadataWithTags && noteTagRepository_)
         {
             const QVector<Tag> tags = noteTagRepository_->getTagsForNote(note.id);
             item.tags.reserve(tags.size());
@@ -51,14 +66,18 @@ qint64 NoteManager::createNote(const QString& title, const QString& content)
     return noteId;
 }
 
-bool NoteManager::updateNote(qint64 noteId, const QString& title, const QString& content)
+bool NoteManager::updateNote(qint64 noteId, const QString& title, const QString& content, qint64 expectedRevision)
 {
-    Note note = noteRepository_.getNote(noteId);
-    if (note.id == -1)
-    {
+    const Note note = noteRepository_.getNote(noteId);
+    if (note.revision != expectedRevision)
         return false;
-    }
+    return updateNote(note, title, content);
+}
 
+bool NoteManager::updateNote(Note note, const QString& title, const QString& content)
+{
+    if (note.id <= 0 || note.isEncrypted || note.isDeleted)
+        return false;
     note.title = title;
     note.content = content;
     note.modifiedTime = QDateTime::currentDateTime();
@@ -66,7 +85,7 @@ bool NoteManager::updateNote(qint64 noteId, const QString& title, const QString&
     bool result = noteRepository_.updateNote(note);
     if (result)
     {
-        emit noteUpdated(noteId);
+        emit noteUpdated(note.id);
         emit noteListChanged();
     }
     return result;
@@ -107,12 +126,13 @@ bool NoteManager::moveToTrash(qint64 noteId)
 bool NoteManager::restoreFromTrash(qint64 noteId)
 {
     Note note = noteRepository_.getNote(noteId);
-    if (note.id == -1)
+    if (note.id <= 0 || !note.isDeleted)
     {
         return false;
     }
 
     note.isDeleted = false;
+    note.deletedTime = {};
     note.modifiedTime = QDateTime::currentDateTime();
 
     bool result = noteRepository_.updateNote(note);
@@ -175,7 +195,7 @@ QVector<Note> NoteManager::getTrashNotes()
 bool NoteManager::encryptNote(qint64 noteId, const QString& password)
 {
     Note note = noteRepository_.getNote(noteId);
-    if (note.id == -1)
+    if (note.id <= 0 || note.isDeleted)
     {
         return false;
     }
@@ -212,7 +232,7 @@ bool NoteManager::encryptNote(qint64 noteId, const QString& password)
 bool NoteManager::decryptNote(qint64 noteId, const QString& password)
 {
     Note note = noteRepository_.getNote(noteId);
-    if (note.id == -1)
+    if (note.id <= 0 || note.isDeleted)
     {
         return false;
     }

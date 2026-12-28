@@ -142,7 +142,16 @@ QJsonObject TemplateService::exportTemplate(qint64 templateId) const
 
 QVector<NoteTemplate> TemplateService::builtInTemplates()
 {
+    const QString inspection = QStringLiteral("设备巡检记录");
+    const QString maintenance = QStringLiteral("预防性保养记录");
     const QMap<QString, QString> definitions = {
+        {inspection, QStringLiteral("# {{title}}\n\n- 巡检日期：{{date}}\n- 班次及巡检人：\n- 区域及设备编号：\n\n"
+                                    "## 巡检结果\n\n| 检查项 | 实测值及单位 | 参考范围 | 判定 |\n"
+                                    "| --- | --- | --- | --- |\n|  |  |  |  |\n\n"
+                                    "## 异常跟进\n\n- 发现时间及现场现象：\n- 关联工单号：\n- 下一班需复查的项目：\n")},
+        {maintenance, QStringLiteral("# {{title}}\n\n- 保养日期：{{date}}\n- 设备编号：\n- 执行人：\n\n"
+                                     "## 保养项目\n\n- 计划项目及完成情况：\n- 更换件名称、规格及数量：\n\n"
+                                     "## 验收与跟进\n\n- 验收依据及结果：\n- 遗留问题及关联工单号：\n- 下次保养日期：\n")},
         {QStringLiteral("会议纪要"), QStringLiteral("# {{title}}\n\n- 日期：{{date}}\n- 参与人：{{attendees}}\n\n## 议题\n\n## 讨论记录\n\n## 决议与行动项\n")},
         {QStringLiteral("技术设计"), QStringLiteral("# {{title}}\n\n## 背景与目标\n\n## 需求与约束\n\n## 总体设计\n\n## 数据与接口\n\n## 安全与隐私\n\n## 测试方案\n\n## 风险与回滚\n")},
         {QStringLiteral("读书笔记"), QStringLiteral("# {{title}}\n\n- 作者：{{author}}\n- 阅读日期：{{date}}\n\n## 内容概要\n\n## 核心观点\n\n## 摘录\n\n## 思考与行动\n")},
@@ -165,8 +174,9 @@ QVector<NoteTemplate> TemplateService::builtInTemplates()
         item.name = it.key();
         item.content = it.value();
         item.builtIn = true;
-        item.description = QStringLiteral("MyBase 内置写作模板");
-        item.category = it.key() == QStringLiteral("周报") ? QStringLiteral("汇报")
+        item.description = QStringLiteral("内置写作模板");
+        item.category = it.key() == inspection || it.key() == maintenance ? QStringLiteral("设备运维")
+                        : it.key() == QStringLiteral("周报") ? QStringLiteral("汇报")
                         : it.key() == QStringLiteral("读书笔记") ? QStringLiteral("阅读")
                         : it.key() == QStringLiteral("会议纪要")   ? QStringLiteral("会议")
                                                                   : QStringLiteral("写作");

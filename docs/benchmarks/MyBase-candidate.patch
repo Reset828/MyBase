@@ -1,0 +1,383 @@
+diff --git a/src/core/repositories.h b/src/core/repositories.h
+index 59b596c..fd8d986 100644
+--- a/src/core/repositories.h
++++ b/src/core/repositories.h
+@@ -6,6 +6,8 @@
+ #include <QVector>
+ 
+ #include "note.h"
++#include "noteentry.h"
++#include <QHash>
+ #include "searchresult.h"
+ #include "tag.h"
+ 
+@@ -36,6 +38,7 @@ public:
+     virtual bool cleanupTrash(int daysThreshold) = 0;
+     virtual Note getNote(qint64 noteId) = 0;
+     virtual QVector<Note> getAllNotes(bool includeDeleted = false) = 0;
++    virtual QVector<NoteListItem> getNoteSummaries() = 0;
+     virtual QVector<Note> getEncryptedNotes() = 0;
+     virtual QVector<Note> getTrashNotes() = 0;
+ };
+@@ -66,6 +69,7 @@ public:
+     virtual bool removeNoteTag(qint64 noteId, qint64 tagId) = 0;
+     virtual QVector<qint64> getNoteTagIds(qint64 noteId) = 0;
+     virtual QVector<qint64> getTagNoteIds(qint64 tagId) = 0;
++    virtual QHash<qint64, QStringList> getNoteTagNames() = 0;
+     virtual QVector<Tag> getTagsForNote(qint64 noteId) = 0;
+ };
+ 
+diff --git a/src/infra/database/databasemanager.cpp b/src/infra/database/databasemanager.cpp
+index cfa4cae..756a81f 100644
+--- a/src/infra/database/databasemanager.cpp
++++ b/src/infra/database/databasemanager.cpp
+@@ -449,6 +449,16 @@ QVector<Note> DatabaseManager::getAllNotes(bool includeDeleted)
+     return noteRepository_.getAllNotes(includeDeleted);
+ }
+ 
++QVector<NoteListItem> DatabaseManager::getNoteSummaries()
++{
++    return noteRepository_.getNoteSummaries();
++}
++
++QHash<qint64, QStringList> DatabaseManager::getNoteTagNames()
++{
++    return noteTagRepository_.getNoteTagNames();
++}
++
+ QVector<Note> DatabaseManager::getEncryptedNotes()
+ {
+     return noteRepository_.getEncryptedNotes();
+diff --git a/src/infra/database/databasemanager.h b/src/infra/database/databasemanager.h
+index 6c431b2..1318419 100644
+--- a/src/infra/database/databasemanager.h
++++ b/src/infra/database/databasemanager.h
+@@ -69,6 +69,7 @@ public:
+     bool cleanupTrash(int daysThreshold) override;
+     Note getNote(qint64 noteId) override;
+     QVector<Note> getAllNotes(bool includeDeleted = false) override;
++    QVector<NoteListItem> getNoteSummaries() override;
+     QVector<Note> getEncryptedNotes() override;
+     QVector<Note> getTrashNotes() override;
+ 
+@@ -87,6 +88,7 @@ public:
+     bool removeNoteTag(qint64 noteId, qint64 tagId) override;
+     QVector<qint64> getNoteTagIds(qint64 noteId) override;
+     QVector<qint64> getTagNoteIds(qint64 tagId) override;
++    QHash<qint64, QStringList> getNoteTagNames() override;
+     QVector<Tag> getTagsForNote(qint64 noteId) override;
+ 
+     QVector<SearchResult> searchNotes(const QString& ftsQuery, int snippetContextLength) override;
+diff --git a/src/infra/repositories/sqlitenoterepository.cpp b/src/infra/repositories/sqlitenoterepository.cpp
+index fe95013..8495b80 100644
+--- a/src/infra/repositories/sqlitenoterepository.cpp
++++ b/src/infra/repositories/sqlitenoterepository.cpp
+@@ -204,6 +204,25 @@ QVector<Note> SqliteNoteRepository::getAllNotes(bool includeDeleted)
+     return notes;
+ }
+ 
++QVector<NoteListItem> SqliteNoteRepository::getNoteSummaries()
++{
++    QMutexLocker locker(&dbMutex_);
++    QSqlQuery query(db_);
++    query.setForwardOnly(true);
++    if (!query.exec(QStringLiteral(
++            "SELECT id, title, modified_time FROM notes "
++            "WHERE is_encrypted = 0 AND is_deleted = 0 ORDER BY created_time, id")))
++    {
++        qCritical() << "Failed to get note summaries:" << query.lastError().text();
++        return {};
++    }
++    QVector<NoteListItem> items;
++    while (query.next())
++        items.append(NoteListItem{query.value(0).toLongLong(), query.value(1).toString(),
++                                  QDateTime::fromMSecsSinceEpoch(query.value(2).toLongLong()), {}});
++    return items;
++}
++
+ QVector<Note> SqliteNoteRepository::getEncryptedNotes()
+ {
+     QMutexLocker locker(&dbMutex_);
+diff --git a/src/infra/repositories/sqlitenotetagrepository.cpp b/src/infra/repositories/sqlitenotetagrepository.cpp
+index 78a6b59..5939764 100644
+--- a/src/infra/repositories/sqlitenotetagrepository.cpp
++++ b/src/infra/repositories/sqlitenotetagrepository.cpp
+@@ -87,6 +87,25 @@ QVector<qint64> SqliteNoteTagRepository::getTagNoteIds(qint64 tagId)
+     return noteIds;
+ }
+ 
++QHash<qint64, QStringList> SqliteNoteTagRepository::getNoteTagNames()
++{
++    QMutexLocker locker(&dbMutex_);
++    QSqlQuery query(db_);
++    query.setForwardOnly(true);
++    if (!query.exec(QStringLiteral(
++            "SELECT nt.note_id, t.name FROM note_tags nt "
++            "JOIN tags t ON t.id = nt.tag_id JOIN notes n ON n.id = nt.note_id "
++            "WHERE n.is_deleted = 0 AND n.is_encrypted = 0 ORDER BY nt.note_id, t.name")))
++    {
++        qCritical() << "Failed to get note tag names:" << query.lastError().text();
++        return {};
++    }
++    QHash<qint64, QStringList> result;
++    while (query.next())
++        result[query.value(0).toLongLong()].append(query.value(1).toString());
++    return result;
++}
++
+ QVector<Tag> SqliteNoteTagRepository::getTagsForNote(qint64 noteId)
+ {
+     QMutexLocker locker(&dbMutex_);
+diff --git a/src/infra/repositories/sqliterepositories.h b/src/infra/repositories/sqliterepositories.h
+index 3509f53..0afd7b8 100644
+--- a/src/infra/repositories/sqliterepositories.h
++++ b/src/infra/repositories/sqliterepositories.h
+@@ -35,6 +35,7 @@ public:
+     bool cleanupTrash(int daysThreshold) override;
+     Note getNote(qint64 noteId) override;
+     QVector<Note> getAllNotes(bool includeDeleted = false) override;
++    QVector<NoteListItem> getNoteSummaries() override;
+     QVector<Note> getEncryptedNotes() override;
+     QVector<Note> getTrashNotes() override;
+ };
+@@ -73,6 +74,7 @@ public:
+     bool removeNoteTag(qint64 noteId, qint64 tagId) override;
+     QVector<qint64> getNoteTagIds(qint64 noteId) override;
+     QVector<qint64> getTagNoteIds(qint64 tagId) override;
++    QHash<qint64, QStringList> getNoteTagNames() override;
+     QVector<Tag> getTagsForNote(qint64 noteId) override;
+ };
+ 
+diff --git a/src/services/notemanager.cpp b/src/services/notemanager.cpp
+index 485ff1a..08e10f6 100644
+--- a/src/services/notemanager.cpp
++++ b/src/services/notemanager.cpp
+@@ -11,24 +11,12 @@ NoteManager::NoteManager(INoteRepository& noteRepository, INoteTagRepository* no
+ 
+ QVector<NoteListItem> NoteManager::noteListItems()
+ {
+-    QVector<NoteListItem> items;
+-    const QVector<Note> notes = noteRepository_.getAllNotes(false);
+-    for (const Note& note : notes)
++    auto items = noteRepository_.getNoteSummaries();
++    if (noteTagRepository_ && !items.isEmpty())
+     {
+-        if (note.isDeleted || note.isEncrypted)
+-            continue;
+-        NoteListItem item;
+-        item.id = note.id;
+-        item.title = note.title;
+-        item.modifiedTime = note.modifiedTime;
+-        if (noteTagRepository_)
+-        {
+-            const QVector<Tag> tags = noteTagRepository_->getTagsForNote(note.id);
+-            item.tags.reserve(tags.size());
+-            for (const Tag& tag : tags)
+-                item.tags.append(tag.name);
+-        }
+-        items.append(item);
++        const auto tags = noteTagRepository_->getNoteTagNames();
++        for (auto& item : items)
++            item.tags = tags.value(item.id);
+     }
+     return items;
+ }
+diff --git a/src/ui/models/markdownoutlinemodel.cpp b/src/ui/models/markdownoutlinemodel.cpp
+index bb3a3bb..6c1e663 100644
+--- a/src/ui/models/markdownoutlinemodel.cpp
++++ b/src/ui/models/markdownoutlinemodel.cpp
+@@ -1,7 +1,78 @@
+ ﻿#include "markdownoutlinemodel.h"
+ 
+ #include <QRegularExpression>
++#include <QSignalBlocker>
+ #include <QStandardItem>
++#include <QStringView>
++
++#include <algorithm>
++#include <optional>
++
++namespace
++{
++bool couldAffectOutline(QStringView line)
++{
++    const auto trimmed = line.trimmed();
++    return trimmed.startsWith(u'#') || trimmed.startsWith(u"```") || trimmed.startsWith(u"~~~");
++}
++
++// A single ordinary line can change in length without changing the heading tree
++// or the parser state for the next line. Check both versions, including their
++// complete suffixes, so inserting a fence or joining two lines cannot slip through.
++std::optional<qsizetype> changedBodyLine(QStringView before, QStringView after)
++{
++    if (before.isEmpty() || after.isEmpty())
++        return std::nullopt;
++
++    const auto mismatch = std::mismatch(before.begin(), before.end(), after.begin(), after.end());
++    const auto offset = mismatch.first - before.begin();
++    const auto start = before.left(offset).lastIndexOf(u'\n') + 1;
++    const auto lineEnd = [offset](QStringView text)
++    {
++        const auto newline = text.indexOf(u'\n', offset);
++        return newline < 0 ? text.size() : newline;
++    };
++    const auto oldEnd = lineEnd(before);
++    const auto newEnd = lineEnd(after);
++    if (before.sliced(oldEnd) != after.sliced(newEnd)
++        || couldAffectOutline(before.sliced(start, oldEnd - start))
++        || couldAffectOutline(after.sliced(start, newEnd - start)))
++        return std::nullopt;
++
++    return start;
++}
++
++void shiftFollowingHeadings(QStandardItem* parent, qsizetype start, qsizetype delta)
++{
++    // Notify the view once per sibling range. Per-heading notifications trigger
++    // repeated QTreeView layout work on edits near the top of a document.
++    auto* model = parent->model();
++    const int rows = parent->rowCount();
++    int first = rows;
++    {
++        QSignalBlocker batch(model);
++        for (int row = 0; row < rows; ++row)
++        {
++            QStandardItem* item = parent->child(row);
++            const int position = item->data(MarkdownOutlineModel::PositionRole).toInt();
++            if (position > start)
++            {
++                first = std::min(first, row);
++                item->setData(static_cast<int>(position + delta), MarkdownOutlineModel::PositionRole);
++            }
++        }
++    }
++    if (first < rows)
++        emit model->dataChanged(parent->child(first)->index(), parent->child(rows - 1)->index(),
++                                {MarkdownOutlineModel::PositionRole});
++    for (int row = 0; row < parent->rowCount(); ++row)
++    {
++        QStandardItem* item = parent->child(row);
++        if (item->hasChildren())
++            shiftFollowingHeadings(item, start, delta);
++    }
++}
++} // namespace
+ 
+ MarkdownOutlineModel::MarkdownOutlineModel(QObject* parent)
+     : QStandardItemModel(parent)
+@@ -11,6 +82,18 @@ MarkdownOutlineModel::MarkdownOutlineModel(QObject* parent)
+ 
+ void MarkdownOutlineModel::setMarkdown(const QString& markdown)
+ {
++    if (previousMarkdown_ == markdown)
++        return;
++    if (const auto start = changedBodyLine(previousMarkdown_, markdown))
++    {
++        const auto delta = markdown.size() - previousMarkdown_.size();
++        if (delta != 0)
++            shiftFollowingHeadings(invisibleRootItem(), *start, delta);
++        previousMarkdown_ = markdown;
++        return;
++    }
++
++    previousMarkdown_ = markdown;
+     removeRows(0, rowCount());
+     QVector<QStandardItem*> parents(7, nullptr);
+     bool inFence = false;
+diff --git a/src/ui/models/markdownoutlinemodel.h b/src/ui/models/markdownoutlinemodel.h
+index 80efb37..44dd404 100644
+--- a/src/ui/models/markdownoutlinemodel.h
++++ b/src/ui/models/markdownoutlinemodel.h
+@@ -11,6 +11,9 @@ public:
+     void setMarkdown(const QString& markdown);
+     static constexpr int PositionRole = Qt::UserRole + 1;
+     static constexpr int LevelRole = Qt::UserRole + 2;
++
++private:
++    QString previousMarkdown_;
+ };
+ 
+ #endif // MARKDOWNOUTLINEMODEL_H
+diff --git a/src/ui/widgets/noteeditor.cpp b/src/ui/widgets/noteeditor.cpp
+index 670b603..f322bc4 100644
+--- a/src/ui/widgets/noteeditor.cpp
++++ b/src/ui/widgets/noteeditor.cpp
+@@ -338,12 +338,6 @@ NoteEditor::NoteEditor(QWidget* parent)
+     editor_ = new MarkdownTextEdit();
+     editor_->setPlaceholderText(tr("在这里开始写作，支持 Markdown…"));
+     preview_ = new QTextBrowser();
+-    webPreview_ = new QWebEngineView();
+-    auto* previewPage = new MarkdownPreviewPage(webPreview_);
+-    previewPage->setLinkHandler([this](const QUrl& url)
+-                                { emit previewLinkActivated(url); });
+-    webPreview_->setPage(previewPage);
+-    webPreview_->setHtml("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head><body></body></html>");
+     highlighter_ = new MarkdownHighlighter(editor_->document());
+     parser_ = new MarkdownParser();
+     headingDetectTimer_ = new QTimer(this);
+@@ -423,7 +417,6 @@ void NoteEditor::setupUI()
+     webPreviewContainer_ = new QWidget();
+     QVBoxLayout* webPreviewLayout = new QVBoxLayout(webPreviewContainer_);
+     webPreviewLayout->setContentsMargins(0, 0, 0, 0);
+-    webPreviewLayout->addWidget(webPreview_);
+ 
+     splitter_->addWidget(editorContainer_);
+     splitter_->addWidget(previewContainer_);
+@@ -493,6 +486,18 @@ void NoteEditor::setupConnections()
+     connect(editor_, &MarkdownTextEdit::currentLineHeadingChanged, this, &NoteEditor::onHeadingDetected);
+     connect(headingDetectTimer_, &QTimer::timeout, this, [this]()
+             { editor_->detectAllHeadings(); });
++}
++
++void NoteEditor::ensureWebPreview()
++{
++    if (webPreview_)
++        return;
++    webPreview_ = new QWebEngineView(webPreviewContainer_);
++    auto* previewPage = new MarkdownPreviewPage(webPreview_);
++    previewPage->setLinkHandler([this](const QUrl& url)
++                                { emit previewLinkActivated(url); });
++    webPreview_->setPage(previewPage);
++    webPreviewContainer_->layout()->addWidget(webPreview_);
+     connect(webPreview_, &QWebEngineView::loadFinished, this, [this](bool ok)
+             {
+         if (ok) attemptPendingPreviewNavigation(); });
+@@ -634,6 +639,8 @@ void NoteEditor::setMode(EditorMode mode)
+ {
+     EditorMode prevMode = currentMode_;
+     currentMode_ = mode;
++    if (mode == EditorMode::Split || mode == EditorMode::WebPreview)
++        ensureWebPreview();
+ 
+     // if (previewFutureWatcher_->isRunning()) {
+     //     previewFutureWatcher_->cancel();
+@@ -726,7 +733,7 @@ void NoteEditor::refreshRemoteSelections()
+     if (!editor_)
+         return;
+     QList<QTextEdit::ExtraSelection> selections;
+-    const int textLength = editor_->toPlainText().size();
++    const int textLength = editor_->document()->characterCount() - 1;
+     for (auto it = remoteSelections_.cbegin(); it != remoteSelections_.cend(); ++it)
+     {
+         QTextEdit::ExtraSelection selection;
+diff --git a/src/ui/widgets/noteeditor.h b/src/ui/widgets/noteeditor.h
+index 0fc6d84..dec27f1 100644
+--- a/src/ui/widgets/noteeditor.h
++++ b/src/ui/widgets/noteeditor.h
+@@ -142,6 +142,7 @@ private:
+     void setupConnections();
+     void setupFormatMenu();
+     void updatePreview();
++    void ensureWebPreview();
+     void updateWebPreview();
+     void doUpdateWebPreview();
+     void showEditOnly();
+@@ -162,7 +163,7 @@ private:
+ 
+     MarkdownTextEdit* editor_;
+     QTextBrowser* preview_;
+-    QWebEngineView* webPreview_;
++    QWebEngineView* webPreview_ = nullptr;
+     MarkdownHighlighter* highlighter_;
+     MarkdownParser* parser_;
+     QTimer* headingDetectTimer_;

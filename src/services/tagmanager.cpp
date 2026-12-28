@@ -375,8 +375,19 @@ void TagManager::rebuildInvertedIndex()
     buildInvertedIndex();
 }
 
+void TagManager::refreshFromRepository()
+{
+    rebuildInvertedIndex();
+    emit tagTreeChanged();
+}
+
 void TagManager::buildInvertedIndex()
 {
+    if (auto index = noteTagRepository_.loadTagIndex())
+    {
+        invertedIndex_ = std::move(*index);
+        return;
+    }
     QVector<Tag> allTags = tagRepository_.getAllTags();
     for (const Tag& tag : allTags)
     {

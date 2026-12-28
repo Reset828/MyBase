@@ -1,8 +1,85 @@
 #include "appsettings.h"
 
-AppSettings::AppSettings()
-    : settings_(QStringLiteral("MyBase"), QStringLiteral("MyBase"))
+#include <QDir>
+#include <QRegularExpression>
+
+#ifdef Q_OS_WIN
+namespace
 {
+void importLegacySettings(QSettings& destination)
+{
+    // Only import known fields. Old builds could store unprotected draft content.
+    const QRegularExpression allowed(QStringLiteral(
+        "\\A(?:workspaceLogin/(?:driver|user|host|port|database|dsn)"
+        "|vault/(?:passwordSalt|passwordHash|passwordVersion)"
+        "|teams/[0-9a-f-]{36}/[0-9a-f]{64}/(?:geometry|windowState|splitterState"
+        "|ai/(?:endpoint|model|models|streaming|maxContextChars)"
+        "|session/(?:query|unclean|tagMatchMode|activeNote"
+        "|selectedTags/(?:size|[0-9]+/id)"
+        "|openNotes/(?:size|[0-9]+/(?:id|cursor|scroll|selectionStart|selectionEnd|mode))"
+        "|pendingDrafts/(?:size|[0-9]+/(?:id|revision|contentProtected)))))\\z"));
+    QSettings legacy(QSettings::NativeFormat, QSettings::UserScope,
+                     QStringLiteral("MyBase"), QStringLiteral("MyBase"));
+    legacy.setFallbacksEnabled(false);
+    const QStringList keys = legacy.allKeys();
+    for (const QString& key : keys)
+    {
+        if (!allowed.match(key).hasMatch() || destination.contains(key))
+            continue;
+        const auto value = legacy.value(key);
+        if (key == QStringLiteral("workspaceLogin/dsn")
+            && (value.toString().contains(QLatin1Char(';')) || value.toString().contains(QLatin1Char('='))))
+            continue;
+        if (key.endsWith(QStringLiteral("/ai/endpoint")))
+        {
+            const QUrl endpoint(value.toString());
+            if (!endpoint.isValid() || !endpoint.userInfo().isEmpty() || endpoint.hasQuery() || endpoint.hasFragment())
+                continue;
+        }
+        destination.setValue(key, value);
+    }
+}
+} // namespace
+#endif
+
+bool AppSettings::configureStorage(const QString& clientDirectory, QString& error)
+{
+    const QDir directory(clientDirectory);
+    if (!directory.mkpath(QStringLiteral("teams")))
+    {
+        error = QStringLiteral("无法创建客户端数据目录，请检查文件夹权限。\n%1")
+                    .arg(QDir::toNativeSeparators(clientDirectory));
+        return false;
+    }
+
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, clientDirectory);
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, directory.filePath(QStringLiteral("system")));
+    QSettings settings;
+    settings.setFallbacksEnabled(false);
+    settings.sync();
+    if (settings.status() == QSettings::NoError && settings.isWritable())
+    {
+        const QString marker = QStringLiteral("storage/initialized");
+        if (!settings.contains(marker))
+        {
+#ifdef Q_OS_WIN
+            importLegacySettings(settings);
+#endif
+            settings.setValue(marker, true);
+            settings.sync();
+        }
+        if (settings.status() == QSettings::NoError)
+            return true;
+    }
+    error = QStringLiteral("无法读写客户端配置，请检查文件格式和文件夹权限。\n%1")
+                .arg(QDir::toNativeSeparators(settings.fileName()));
+    return false;
+}
+
+AppSettings::AppSettings()
+{
+    settings_.setFallbacksEnabled(false);
 }
 
 QUrl AppSettings::aiEndpoint() const

@@ -10,7 +10,6 @@ TagTreeView::TagTreeView(QWidget* parent)
     setSelectionMode(QAbstractItemView::ExtendedSelection);
     setHeaderHidden(true);
     setExpandsOnDoubleClick(false);
-    setContextMenuPolicy(Qt::CustomContextMenu);
     setDefaultDropAction(Qt::MoveAction);
     setModel(tagTreeModel_);
 

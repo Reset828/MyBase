@@ -2,7 +2,6 @@
 #define NOTETABMANAGER_H
 
 #include <QTabWidget>
-#include <QMap>
 #include <QUrl>
 #include "noteeditor.h"
 #include "note.h"
@@ -42,9 +41,6 @@ private slots:
 
 private:
     void setupConnections();
-
-    QMap<int, qint64> tabIndexToNoteId_;
-    QMap<qint64, int> noteIdToTabIndex_;
 };
 
 #endif // NOTETABMANAGER_H

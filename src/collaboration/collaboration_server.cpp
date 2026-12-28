@@ -36,7 +36,7 @@ struct CollaborationServer::Room
 CollaborationServer::CollaborationServer(const QString& databasePath, QObject* parent)
     : QObject(parent), databasePath_(databasePath),
       connectionName_(QStringLiteral("mybase-collab-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))),
-      server_(QStringLiteral("MyBase collaboration"), QWebSocketServer::NonSecureMode)
+      server_(QStringLiteral("MaintFlow collaboration"), QWebSocketServer::NonSecureMode)
 {
     connect(&server_, &QWebSocketServer::newConnection, this, &CollaborationServer::acceptConnections);
 }

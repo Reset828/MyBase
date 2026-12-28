@@ -9,52 +9,6 @@ EncryptedNotesDialog::EncryptedNotesDialog(NoteManager* noteManager, QWidget* pa
     setWindowTitle(tr("加密笔记"));
     resize(700, 450);
 
-    QString dialogStyle = R"(
-        QDialog {
-            background-color: #f5f9f5;
-        }
-        QTableView {
-            background-color: #ffffff;
-            border: 1px solid #c8e6c8;
-            border-radius: 6px;
-            gridline-color: #e8f5e8;
-            selection-background-color: #d4edda;
-            selection-color: #1a4a1a;
-            alternate-background-color: #f5faf5;
-        }
-        QHeaderView::section {
-            background-color: #eaf4ea;
-            color: #2e5c2e;
-            border: none;
-            border-bottom: 1px solid #c8e6c8;
-            padding: 8px 10px;
-            font-weight: bold;
-        }
-        QPushButton {
-            background-color: #eaf4ea;
-            border: 1px solid #c8e6c8;
-            border-radius: 6px;
-            padding: 7px 18px;
-            color: #2e5c2e;
-        }
-        QPushButton:hover {
-            background-color: #d4edda;
-            border: 1px solid #a8d8a8;
-        }
-        QPushButton:pressed {
-            background-color: #c8e6c8;
-        }
-        QPushButton:disabled {
-            background-color: #f0f5f0;
-            color: #a0c0a0;
-            border: 1px solid #d8e8d8;
-        }
-        QLabel {
-            color: #2e5c2e;
-        }
-    )";
-    setStyleSheet(dialogStyle);
-
     setupUI();
     setupConnections();
     loadEncryptedNotes();
@@ -78,10 +32,12 @@ void EncryptedNotesDialog::setupUI()
     encryptedModel_->setHorizontalHeaderLabels({tr("标题"), tr("加密时间"), tr("修改时间")});
     tableView_->setModel(encryptedModel_);
 
-    tableView_->horizontalHeader()->setStretchLastSection(true);
+    tableView_->horizontalHeader()->setDefaultSectionSize(150);
+    tableView_->verticalHeader()->setDefaultSectionSize(36);
     tableView_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
 
     viewButton_ = new QPushButton(tr("查看"));
+    viewButton_->setObjectName(QStringLiteral("primaryButton"));
     viewButton_->setEnabled(false);
 
     decryptButton_ = new QPushButton(tr("取消加密"));
@@ -89,7 +45,7 @@ void EncryptedNotesDialog::setupUI()
 
     deleteButton_ = new QPushButton(tr("删除"));
     deleteButton_->setEnabled(false);
-    deleteButton_->setStyleSheet("QPushButton { background-color: #ffebee; color: #c62828; } QPushButton:hover { background-color: #ffcdd2; }");
+    deleteButton_->setObjectName(QStringLiteral("destructiveButton"));
 
     closeButton_ = new QPushButton(tr("关闭"));
 

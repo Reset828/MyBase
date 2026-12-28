@@ -18,9 +18,12 @@ public:
 
     // 列表查询入口：集中过滤已删除和加密笔记并汇总标签。
     QVector<NoteListItem> noteListItems();
+    // 标题补全和内部链接仅需普通笔记的 ID、标题。
+    QVector<NoteListItem> noteTitles();
 
     qint64 createNote(const QString& title, const QString& content);
-    bool updateNote(qint64 noteId, const QString& title, const QString& content);
+    bool updateNote(qint64 noteId, const QString& title, const QString& content, qint64 expectedRevision = 0);
+    bool updateNote(Note original, const QString& title, const QString& content);
     bool deleteNote(qint64 noteId);
     Note getNote(qint64 noteId);
     QVector<Note> getAllNotes(bool includeDeleted = false);
@@ -48,6 +51,7 @@ signals:
     void noteDecrypted(qint64 noteId);
 
 private:
+    QVector<NoteListItem> visibleNotes(NoteListFields fields);
     INoteRepository& noteRepository_;
     INoteTagRepository* noteTagRepository_ = nullptr;
 };

@@ -116,6 +116,9 @@ bool DatabaseSchema::migrate(QSqlDatabase& database)
         case 5:
             migrated = migrateToVersionFive(database);
             break;
+        case 6:
+            migrated = migrateToVersionSix(database);
+            break;
         default:
             break;
         }
@@ -327,4 +330,46 @@ bool DatabaseSchema::migrateToVersionFive(QSqlDatabase& database)
                 DELETE FROM note_revisions WHERE note_id = NEW.id;
             END
         )")});
+}
+
+bool DatabaseSchema::migrateToVersionSix(QSqlDatabase& database)
+{
+    return executeStatements(database, {
+        QStringLiteral(R"(
+            CREATE TABLE work_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                equipment TEXT NOT NULL COLLATE NOCASE,
+                fault_code TEXT NOT NULL COLLATE NOCASE DEFAULT '',
+                symptom TEXT NOT NULL,
+                reporter TEXT NOT NULL,
+                priority INTEGER NOT NULL CHECK (priority BETWEEN 0 AND 2),
+                status INTEGER NOT NULL DEFAULT 0 CHECK (status BETWEEN 0 AND 3),
+                owner TEXT NOT NULL DEFAULT '',
+                cause TEXT NOT NULL DEFAULT '',
+                solution TEXT NOT NULL DEFAULT '',
+                reviewer TEXT NOT NULL DEFAULT '',
+                verification TEXT NOT NULL DEFAULT '',
+                created_time INTEGER NOT NULL,
+                updated_time INTEGER NOT NULL,
+                closed_time INTEGER NOT NULL DEFAULT 0,
+                source_id INTEGER REFERENCES work_orders(id),
+                note_id INTEGER UNIQUE REFERENCES notes(id) ON DELETE SET NULL,
+                revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
+            )
+        )"),
+        QStringLiteral(R"(
+            CREATE TABLE work_order_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+                action INTEGER NOT NULL CHECK (action BETWEEN 0 AND 5),
+                actor TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                event_time INTEGER NOT NULL
+            )
+        )"),
+        QStringLiteral("CREATE INDEX idx_work_queue ON work_orders((status = 3), priority DESC, updated_time DESC, id DESC)"),
+        QStringLiteral("CREATE INDEX idx_work_equipment ON work_orders(equipment, status)"),
+        QStringLiteral("CREATE INDEX idx_work_fault ON work_orders(fault_code, status)"),
+        QStringLiteral("CREATE INDEX idx_work_history ON work_order_events(order_id, event_time, id)")
+    });
 }

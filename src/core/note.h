@@ -4,6 +4,7 @@
 #include <QString>
 #include <QDateTime>
 #include <QJsonObject>
+#include <QVariant>
 
 struct Note
 {
@@ -16,6 +17,7 @@ struct Note
     QDateTime deletedTime;
     bool isEncrypted;
     QString encryptionIv;
+    qint64 revision = 0; // Shared workspaces assign a positive version to each stored note.
 
     Note()
         : id(-1), isDeleted(false), isEncrypted(false)
@@ -34,6 +36,7 @@ struct Note
         json["deleted_time"] = deletedTime.toMSecsSinceEpoch();
         json["is_encrypted"] = isEncrypted;
         json["encryption_iv"] = encryptionIv;
+        json["revision"] = QString::number(revision);
         return json;
     }
 
@@ -49,6 +52,7 @@ struct Note
         note.deletedTime = QDateTime::fromMSecsSinceEpoch(json["deleted_time"].toVariant().toLongLong());
         note.isEncrypted = json["is_encrypted"].toBool(false);
         note.encryptionIv = json["encryption_iv"].toString();
+        note.revision = json["revision"].toVariant().toLongLong();
         return note;
     }
 };

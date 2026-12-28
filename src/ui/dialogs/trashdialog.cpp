@@ -1,5 +1,4 @@
 #include "trashdialog.h"
-#include "themestylesheet.h"
 #include <QHeaderView>
 #include <QDateTime>
 
@@ -8,7 +7,6 @@ TrashDialog::TrashDialog(NoteManager* noteManager, QWidget* parent)
 {
     setWindowTitle(tr("回收站"));
     resize(800, 500);
-    setStyleSheet(getTrashDialogStyle());
     setupUI();
     setupConnections();
     loadTrashNotes();
@@ -32,16 +30,20 @@ void TrashDialog::setupUI()
     trashModel_->setHorizontalHeaderLabels({tr("标题"), tr("删除时间"), tr("修改时间")});
     tableView_->setModel(trashModel_);
 
-    tableView_->horizontalHeader()->setStretchLastSection(true);
+    tableView_->horizontalHeader()->setDefaultSectionSize(150);
+    tableView_->verticalHeader()->setDefaultSectionSize(36);
     tableView_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
 
     restoreButton_ = new QPushButton(tr("恢复"));
+    restoreButton_->setObjectName(QStringLiteral("primaryButton"));
     restoreButton_->setEnabled(false);
 
     deleteButton_ = new QPushButton(tr("彻底删除"));
+    deleteButton_->setObjectName(QStringLiteral("destructiveButton"));
     deleteButton_->setEnabled(false);
 
     emptyTrashButton_ = new QPushButton(tr("清空回收站"));
+    emptyTrashButton_->setObjectName(QStringLiteral("destructiveButton"));
 
     closeButton_ = new QPushButton(tr("关闭"));
 

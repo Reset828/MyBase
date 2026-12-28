@@ -6,6 +6,7 @@
 
 #include <QSettings>
 #include <QTimer>
+#include <QDebug>
 
 SessionService::SessionService(AppSettings& settings, NoteManager& notes, QObject* parent)
     : QObject(parent), settings_(settings), notes_(notes)
@@ -40,8 +41,27 @@ void SessionService::clearSavedSession()
     settings.remove(QStringLiteral("session/tagMatchMode"));
 }
 
-void SessionService::saveSnapshot(const SessionSnapshot& snapshot)
+bool SessionService::saveSnapshot(const SessionSnapshot& snapshot)
 {
+    // Protect every draft before replacing the last complete recovery snapshot.
+    QMap<qint64, QByteArray> protectedDrafts;
+    for (auto it = snapshot.drafts.cbegin(); it != snapshot.drafts.cend(); ++it)
+    {
+        if (snapshot.draftRevisions.value(it.key()) <= 0)
+        {
+            const Note note = notes_.getNote(it.key());
+            if (note.id <= 0 || note.isEncrypted || note.isDeleted)
+                return false;
+        }
+        QString error;
+        const auto data = SessionState::protectDraft(it.value(), &error);
+        if (data.isEmpty())
+        {
+            qWarning() << "无法安全持久化草稿：" << error;
+            return false;
+        }
+        protectedDrafts.insert(it.key(), data);
+    }
     QSettings& settings = settings_.qSettings();
     settings.setValue(QStringLiteral("session/query"), snapshot.query);
     settings.setValue(QStringLiteral("session/tagMatchMode"), snapshot.tagMatchModeIndex);
@@ -55,8 +75,10 @@ void SessionService::saveSnapshot(const SessionSnapshot& snapshot)
     settings.endArray();
     settings.beginWriteArray(QStringLiteral("session/openNotes"));
     int savedIndex = 0;
+    QSet<qint64> savedIds;
     for (const SessionTabState& tab : snapshot.openNotes)
     {
+        savedIds.insert(tab.noteId);
         settings.setArrayIndex(savedIndex++);
         settings.setValue(QStringLiteral("id"), tab.noteId);
         settings.setValue(QStringLiteral("cursor"), tab.cursor);
@@ -65,30 +87,32 @@ void SessionService::saveSnapshot(const SessionSnapshot& snapshot)
         settings.setValue(QStringLiteral("selectionEnd"), tab.selectionEnd);
         settings.setValue(QStringLiteral("mode"), tab.mode);
     }
+    // A tab closed just before a failed save may no longer be in the view.
+    for (auto it = snapshot.drafts.cbegin(); it != snapshot.drafts.cend(); ++it)
+    {
+        if (savedIds.contains(it.key()))
+            continue;
+        settings.setArrayIndex(savedIndex++);
+        settings.remove(QString());
+        settings.setValue(QStringLiteral("id"), it.key());
+    }
     settings.endArray();
     settings.setValue(QStringLiteral("session/activeNote"), snapshot.activeNoteId);
     settings.beginWriteArray(QStringLiteral("session/pendingDrafts"));
     int draftIndex = 0;
     for (auto it = snapshot.drafts.cbegin(); it != snapshot.drafts.cend(); ++it)
     {
-        const Note note = notes_.getNote(it.key());
-        if (note.id <= 0 || note.isEncrypted || note.isDeleted)
-            continue;
-        QString protectionError;
-        const QByteArray protectedDraft = SessionState::protectDraft(it.value(), &protectionError);
-        if (protectedDraft.isEmpty())
-        {
-            qWarning() << "未保存草稿无法安全持久化：" << protectionError;
-            continue;
-        }
+        const qint64 revision = snapshot.draftRevisions.value(it.key());
         settings.setArrayIndex(draftIndex++);
         settings.remove(QStringLiteral("content"));
         settings.remove(QStringLiteral("contentProtected"));
         settings.setValue(QStringLiteral("id"), it.key());
-        settings.setValue(QStringLiteral("contentProtected"), protectedDraft);
+        settings.setValue(QStringLiteral("revision"), revision);
+        settings.setValue(QStringLiteral("contentProtected"), protectedDrafts.value(it.key()));
     }
     settings.endArray();
     settings.sync();
+    return settings.status() == QSettings::NoError;
 }
 
 SessionSnapshot SessionService::loadSnapshot() const
@@ -128,7 +152,10 @@ SessionSnapshot SessionService::loadSnapshot() const
         bool draftOk = false;
         const QString content = SessionState::unprotectDraft(settings.value(QStringLiteral("contentProtected")).toByteArray(), &draftOk);
         if (noteId > 0 && draftOk)
+        {
             snapshot.drafts.insert(noteId, content);
+            snapshot.draftRevisions.insert(noteId, settings.value(QStringLiteral("revision"), 0).toLongLong());
+        }
     }
     settings.endArray();
     return snapshot;

@@ -10,6 +10,8 @@ class AppSettings final
 {
 public:
     AppSettings();
+    // Call once after setting application identity and before creating any services.
+    static bool configureStorage(const QString& clientDirectory, QString& error);
 
     // 会话/窗口状态等 UI 自有状态的通用入口。
     QSettings& qSettings()

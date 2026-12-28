@@ -38,6 +38,7 @@ public:
     void handleTagDrop(qint64 tagId, qint64 newParentId, int row);
 
     void rebuildInvertedIndex();
+    void refreshFromRepository();
 
 signals:
     void tagCreated(qint64 tagId);

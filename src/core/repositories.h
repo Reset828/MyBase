@@ -2,10 +2,13 @@
 #define MYBASE_REPOSITORIES_H
 
 #include <QSet>
+#include <QHash>
 #include <QString>
 #include <QVector>
+#include <optional>
 
 #include "note.h"
+#include "noteentry.h"
 #include "searchresult.h"
 #include "tag.h"
 
@@ -22,6 +25,13 @@ struct TagOrderUpdate
     int sortOrder = 0;
 };
 
+enum class NoteListFields
+{
+    Titles,
+    Metadata,
+    MetadataWithTags
+};
+
 // Application-facing ports. Concrete storage and indexing implementations live
 // outside the application services that consume these interfaces.
 class INoteRepository
@@ -36,6 +46,12 @@ public:
     virtual bool cleanupTrash(int daysThreshold) = 0;
     virtual Note getNote(qint64 noteId) = 0;
     virtual QVector<Note> getAllNotes(bool includeDeleted = false) = 0;
+    // nullopt means this adapter needs the legacy note/tag lookup path.
+    // An empty vector is a supported query with no visible notes.
+    virtual std::optional<QVector<NoteListItem>> getVisibleNoteList(NoteListFields)
+    {
+        return std::nullopt;
+    }
     virtual QVector<Note> getEncryptedNotes() = 0;
     virtual QVector<Note> getTrashNotes() = 0;
 };
@@ -66,6 +82,8 @@ public:
     virtual bool removeNoteTag(qint64 noteId, qint64 tagId) = 0;
     virtual QVector<qint64> getNoteTagIds(qint64 noteId) = 0;
     virtual QVector<qint64> getTagNoteIds(qint64 tagId) = 0;
+    using TagIndex = QHash<qint64, QSet<qint64>>;
+    virtual std::optional<TagIndex> loadTagIndex() { return std::nullopt; }
     virtual QVector<Tag> getTagsForNote(qint64 noteId) = 0;
 };
 
@@ -82,8 +100,15 @@ class ISearchRepository
 public:
     virtual ~ISearchRepository() = default;
 
-    virtual QVector<SearchResult> searchNotes(const QString& ftsQuery, int snippetContextLength) = 0;
-    virtual QVector<SearchResult> searchNotesByTags(const QString& ftsQuery,
+    virtual SearchOutcome query(const QString& keywords, const QSet<qint64>& tagIds,
+                                TagMatchMode mode, int contextLength)
+    {
+        return {tagIds.isEmpty() ? searchNotes(keywords, contextLength)
+                                 : searchNotesByTags(keywords, tagIds, mode, contextLength), {}};
+    }
+
+    virtual QVector<SearchResult> searchNotes(const QString& keywords, int snippetContextLength) = 0;
+    virtual QVector<SearchResult> searchNotesByTags(const QString& keywords,
                                                     const QSet<qint64>& tagIds,
                                                     TagMatchMode matchMode,
                                                     int snippetContextLength) = 0;

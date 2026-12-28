@@ -14,6 +14,7 @@ public:
     SearchEngine();
     explicit SearchEngine(ISearchRepository& searchRepository);
 
+    // Historical API implemented only in the legacy test target.
     QString buildFTS5Query(const QString& keywords) const;
 
     QVector<SearchResult> searchNotes(const QString& query);
@@ -26,6 +27,8 @@ public:
                                                        TagMatchMode matchMode = TagMatchMode::And);
 
     QFuture<QVector<SearchResult>> searchNotesAsync(const QString& query);
+    QFuture<SearchOutcome> searchWithStatusAsync(const QString& query, const QSet<qint64>& tagIds,
+                                                 TagMatchMode matchMode);
 
     int getSnippetContextLength() const
     {
@@ -39,8 +42,6 @@ public:
 private:
     ISearchRepository* searchRepository_ = nullptr;
     int snippetContextLength_;
-
-    QString escapeFTS5Query(const QString& input) const;
 };
 
 #endif // SEARCHENGINE_H

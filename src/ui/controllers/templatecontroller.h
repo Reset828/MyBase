@@ -30,9 +30,11 @@ public:
 
     void attachMenu(QMenu* templatesMenu);
 
+public slots:
+    void createNoteFromTemplate();
+
 private slots:
     void applyTemplate();
-    void createNoteFromTemplate();
     void saveCurrentAsTemplate();
     void manageTemplates();
     void importTemplate();

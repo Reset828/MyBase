@@ -1,5 +1,4 @@
 #include "searchengine.h"
-#include <QRegularExpression>
 #include <QtConcurrent>
 
 SearchEngine::SearchEngine() : snippetContextLength_(30)
@@ -11,35 +10,9 @@ SearchEngine::SearchEngine(ISearchRepository& searchRepository)
 {
 }
 
-QString SearchEngine::buildFTS5Query(const QString& keywords) const
-{
-    if (keywords.trimmed().isEmpty())
-    {
-        return QString();
-    }
-
-    QStringList terms = keywords.trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
-    QStringList ftsTerms;
-
-    for (const QString& term : terms)
-    {
-        QString escaped = escapeFTS5Query(term);
-        ftsTerms.append(escaped);
-    }
-
-    return ftsTerms.join(" AND ");
-}
-
-QString SearchEngine::escapeFTS5Query(const QString& input) const
-{
-    QString escaped = input;
-    escaped.replace("\"", "\"\"");
-    return "\"" + escaped + "\"";
-}
-
 QVector<SearchResult> SearchEngine::searchNotes(const QString& query)
 {
-    return searchRepository_ ? searchRepository_->searchNotes(buildFTS5Query(query), snippetContextLength_)
+    return searchRepository_ ? searchRepository_->searchNotes(query.trimmed(), snippetContextLength_)
                              : QVector<SearchResult>{};
 }
 
@@ -47,16 +20,29 @@ QVector<SearchResult> SearchEngine::combinedSearch(const QString& query,
                                                    const QSet<qint64>& tagIds,
                                                    TagMatchMode matchMode)
 {
-    const QString ftsQuery = query.trimmed().isEmpty() ? QString() : buildFTS5Query(query);
+    const QString keywords = query.trimmed();
     if (!searchRepository_)
         return {};
     if (tagIds.isEmpty())
     {
-        return ftsQuery.isEmpty()
+        return keywords.isEmpty()
                    ? QVector<SearchResult>{}
-                   : searchRepository_->searchNotes(ftsQuery, snippetContextLength_);
+                   : searchRepository_->searchNotes(keywords, snippetContextLength_);
     }
-    return searchRepository_->searchNotesByTags(ftsQuery, tagIds, matchMode, snippetContextLength_);
+    return searchRepository_->searchNotesByTags(keywords, tagIds, matchMode, snippetContextLength_);
+}
+
+QFuture<SearchOutcome> SearchEngine::searchWithStatusAsync(const QString& query,
+                                                          const QSet<qint64>& tagIds,
+                                                          TagMatchMode matchMode)
+{
+    return QtConcurrent::run([repository = searchRepository_, keywords = query.trimmed(),
+                              tagIds, matchMode, context = snippetContextLength_]() -> SearchOutcome
+    {
+        if (!repository || (keywords.isEmpty() && tagIds.isEmpty()))
+            return {};
+        return repository->query(keywords, tagIds, matchMode, context);
+    });
 }
 
 QFuture<QVector<SearchResult>> SearchEngine::combinedSearchAsync(const QString& query,
@@ -64,28 +50,28 @@ QFuture<QVector<SearchResult>> SearchEngine::combinedSearchAsync(const QString& 
                                                                  TagMatchMode matchMode)
 {
     ISearchRepository* const repository = searchRepository_;
-    const QString ftsQuery = query.trimmed().isEmpty() ? QString() : buildFTS5Query(query);
+    const QString keywords = query.trimmed();
     const int snippetContextLength = snippetContextLength_;
-    return QtConcurrent::run([repository, ftsQuery, tagIds, matchMode, snippetContextLength]()
+    return QtConcurrent::run([repository, keywords, tagIds, matchMode, snippetContextLength]()
                              {
         if (!repository) return QVector<SearchResult>{};
         if (tagIds.isEmpty()) {
-            if (ftsQuery.isEmpty()) {
+            if (keywords.isEmpty()) {
                 return QVector<SearchResult>{};
             }
-            return repository->searchNotes(ftsQuery, snippetContextLength);
+            return repository->searchNotes(keywords, snippetContextLength);
         }
-        return repository->searchNotesByTags(ftsQuery, tagIds, matchMode, snippetContextLength); });
+        return repository->searchNotesByTags(keywords, tagIds, matchMode, snippetContextLength); });
 }
 QFuture<QVector<SearchResult>> SearchEngine::searchNotesAsync(const QString& query)
 {
     ISearchRepository* const repository = searchRepository_;
-    const QString ftsQuery = buildFTS5Query(query);
+    const QString keywords = query.trimmed();
     const int snippetContextLength = snippetContextLength_;
-    return QtConcurrent::run([repository, ftsQuery, snippetContextLength]()
+    return QtConcurrent::run([repository, keywords, snippetContextLength]()
                              {
-        if (!repository || ftsQuery.isEmpty()) {
+        if (!repository || keywords.isEmpty()) {
             return QVector<SearchResult>{};
         }
-        return repository->searchNotes(ftsQuery, snippetContextLength); });
+        return repository->searchNotes(keywords, snippetContextLength); });
 }

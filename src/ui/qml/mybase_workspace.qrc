@@ -1,0 +1,33 @@
+<RCC>
+    <qresource prefix="/mybase">
+        <file>qmldir</file>
+        <file>Theme.qml</file>
+        <file>ActionButton.qml</file>
+        <file>WorkspaceBar.qml</file>
+        <file>NoteBrowser.qml</file>
+        <file>Welcome.qml</file>
+        <file>art/mark.svg</file>
+        <file>art/workorders.svg</file>
+        <file>art/maintenance.svg</file>
+        <file>art/journal.svg</file>
+        <file>art/sidebar.svg</file>
+        <file>art/lock.svg</file>
+        <file>art/delete.svg</file>
+        <file>art/vault.svg</file>
+        <file>art/trash.svg</file>
+        <file>art/plus.svg</file>
+        <file>art/template.svg</file>
+        <file>art/note.svg</file>
+        <file>art/search.svg</file>
+        <file>art/clear.svg</file>
+        <file>art/tag.svg</file>
+        <file>art/heading.svg</file>
+        <file>art/code.svg</file>
+        <file>art/table.svg</file>
+        <file>art/link.svg</file>
+        <file>art/image.svg</file>
+        <file>art/bullets.svg</file>
+        <file>art/numbers.svg</file>
+        <file>art/quote.svg</file>
+    </qresource>
+</RCC>

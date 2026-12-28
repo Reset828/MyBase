@@ -1,40 +1,47 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(MyBase VERSION 2.0.0 LANGUAGES C CXX)
+project(MaintFlow VERSION 2.0.0 LANGUAGES C CXX)
 
+# Keep the existing cache switch names for configured IDEs and build scripts.
 option(MYBASE_BUILD_TESTS "Build isolated core tests" ON)
+option(MYBASE_BUILD_BENCHMARKS "Build standalone performance and collaboration probes" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
-add_compile_options(/FS)
+if(MSVC)
+    add_compile_options(/FS /utf-8)
+endif()
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Sql Concurrent Gui Widgets WebEngineWidgets PrintSupport Network WebSockets)
+find_package(Qt5 5.15 REQUIRED COMPONENTS
+    Core Sql Concurrent Gui Widgets WebEngineWidgets PrintSupport Network WebSockets
+    Qml Quick QuickWidgets QuickControls2 Svg
+)
 
 include(FetchContent)
 if(WIN32)
-    set(_mybase_cargo_home "$ENV{CARGO_HOME}")
-    if(NOT _mybase_cargo_home AND DEFINED ENV{USERPROFILE})
-        set(_mybase_cargo_home "$ENV{USERPROFILE}/.cargo")
+    set(_maintflow_cargo_home "$ENV{CARGO_HOME}")
+    if(NOT _maintflow_cargo_home AND DEFINED ENV{USERPROFILE})
+        set(_maintflow_cargo_home "$ENV{USERPROFILE}/.cargo")
     endif()
 
     # Automerge's C wrapper invokes Cargo during the native build. Make the
     # rustup default installation discoverable even when CMake was launched
     # from an IDE that inherited a stale PATH.
-    if(_mybase_cargo_home)
-        set(ENV{CARGO_HOME} "${_mybase_cargo_home}")
-        if(EXISTS "${_mybase_cargo_home}/bin")
-            set(ENV{PATH} "${_mybase_cargo_home}/bin;$ENV{PATH}")
+    if(_maintflow_cargo_home)
+        set(ENV{CARGO_HOME} "${_maintflow_cargo_home}")
+        if(EXISTS "${_maintflow_cargo_home}/bin")
+            set(ENV{PATH} "${_maintflow_cargo_home}/bin;$ENV{PATH}")
         endif()
     endif()
 
     find_program(CARGO_CMD NAMES cargo cargo.exe
-        HINTS "${_mybase_cargo_home}/bin"
+        HINTS "${_maintflow_cargo_home}/bin"
         DOC "Cargo executable required by Automerge C")
     find_program(RUSTC_CMD NAMES rustc rustc.exe
-        HINTS "${_mybase_cargo_home}/bin"
+        HINTS "${_maintflow_cargo_home}/bin"
         DOC "Rust compiler required by Automerge C")
     if(NOT CARGO_CMD OR NOT RUSTC_CMD)
         message(FATAL_ERROR
@@ -63,19 +70,19 @@ endif()
 
 # ---------------------------------------------------------------------------
 # 模块依赖方向（单向，无环）：
-#   MyBaseCore        实体、公共数据类型、仓储接口、设置门面
-#   MyBaseMarkdown    Markdown 解析与渲染
-#   MyBaseSecurity    加密、KDF、凭据库、草稿保护
-#   MyBaseInfra       SQLite 仓储实现（依赖 Core）
-#   MyBaseServices    业务服务（依赖 Core/Markdown/Security）
-#   MyBaseAi          AI 写作服务（依赖 Security）
-#   MyBaseCollaboration 协同编辑客户端与共享文档实现（客户端/服务器共用）
-#   MyBaseApp         组合根 ApplicationContext（依赖 Infra/Services/Ai/Collaboration）
-#   MyBaseUI          窗口、控制器、控件、展示模型（依赖 App/Services/Markdown/...）
+#   MaintFlowCore        实体、公共数据类型、仓储接口、设置门面
+#   MaintFlowMarkdown    Markdown 解析与渲染
+#   MaintFlowSecurity    加密、KDF、凭据库、草稿保护
+#   MaintFlowInfra       MySQL 业务仓储实现（依赖 Core）
+#   MaintFlowServices    业务服务（依赖 Core/Markdown/Security）
+#   MaintFlowAi          AI 写作服务（依赖 Security）
+#   MaintFlowCollaboration 协同编辑客户端与共享文档实现（客户端/服务器共用）
+#   MaintFlowApp         组合根 ApplicationContext（依赖 Infra/Services/Ai/Collaboration）
+#   MaintFlowUI          窗口、控制器、控件、展示模型（依赖 App/Services/Markdown/...）
 # 每个目标编译自身源码时可使用全部分层目录（保持历史平铺 include），
 # 但只对自己公开其源码所在目录，其余 include 路径一律 PRIVATE。
 # ---------------------------------------------------------------------------
-set(MYBASE_ALL_INCLUDE_DIRS
+set(MAINTFLOW_ALL_INCLUDE_DIRS
     "${CMAKE_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/src/app"
     "${CMAKE_SOURCE_DIR}/src/core"
@@ -96,16 +103,16 @@ set(MYBASE_ALL_INCLUDE_DIRS
     "${CMAKE_SOURCE_DIR}/src/ui/styles"
 )
 
-function(mybase_library NAME)
+function(maintflow_library NAME)
     cmake_parse_arguments(ARG "" "" "PUBLIC_INCLUDE_DIRS;SOURCES;LIBS" ${ARGN})
     add_library(${NAME} STATIC ${ARG_SOURCES})
     target_include_directories(${NAME} PUBLIC ${ARG_PUBLIC_INCLUDE_DIRS})
-    target_include_directories(${NAME} PRIVATE ${MYBASE_ALL_INCLUDE_DIRS})
+    target_include_directories(${NAME} PRIVATE ${MAINTFLOW_ALL_INCLUDE_DIRS})
     target_link_libraries(${NAME} PUBLIC ${ARG_LIBS})
 endfunction()
 
-# ---- MyBaseCore: entities, shared value types, repository interfaces, settings ----
-mybase_library(MyBaseCore
+# ---- MaintFlowCore: entities, shared value types, repository interfaces, settings ----
+maintflow_library(MaintFlowCore
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/app"
@@ -117,6 +124,7 @@ mybase_library(MyBaseCore
         src/app/appsettings.h
         src/core/note.cpp
         src/core/note.h
+        src/core/projectpaths.h
         src/core/tag.cpp
         src/core/tag.h
         src/core/repositories.h
@@ -125,14 +133,18 @@ mybase_library(MyBaseCore
         src/core/entities/notetemplate.h
         src/core/entities/bookmark.h
         src/core/entities/revision.h
+        src/core/entities/workorder.h
+        src/core/entities/workoverviewdata.h
+        src/core/repositories/workdeskreader.h
         src/core/repositories/templaterepository.h
         src/core/repositories/bookmarkrepository.h
         src/core/repositories/revisionrepository.h
-    LIBS Qt6::Core
+        src/core/repositories/workorderrepository.h
+    LIBS Qt5::Core
 )
 
-# ---- MyBaseMarkdown: markdown parsing and rendering ----
-mybase_library(MyBaseMarkdown
+# ---- MaintFlowMarkdown: markdown parsing and rendering ----
+maintflow_library(MaintFlowMarkdown
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/markdown"
@@ -144,11 +156,11 @@ mybase_library(MyBaseMarkdown
         src/markdown/markdownhtmlrenderer.h
         src/markdown/markdownhighlighter.cpp
         src/markdown/markdownhighlighter.h
-    LIBS Qt6::Core Qt6::Gui
+    LIBS Qt5::Core Qt5::Gui
 )
 
-# ---- MyBaseSecurity: crypto, KDF, vault, draft protection ----
-mybase_library(MyBaseSecurity
+# ---- MaintFlowSecurity: crypto, KDF, vault, draft protection ----
+maintflow_library(MaintFlowSecurity
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/security"
@@ -165,16 +177,16 @@ mybase_library(MyBaseSecurity
         src/security/aicredentials.h
         src/security/sessionstate.cpp
         src/security/sessionstate.h
-    LIBS Qt6::Core
+    LIBS Qt5::Core
 )
 if(WIN32)
-    target_link_libraries(MyBaseSecurity PUBLIC bcrypt advapi32 crypt32)
+    target_link_libraries(MaintFlowSecurity PUBLIC bcrypt advapi32 crypt32)
 else()
-    target_link_libraries(MyBaseSecurity PUBLIC OpenSSL::Crypto)
+    target_link_libraries(MaintFlowSecurity PUBLIC OpenSSL::Crypto)
 endif()
 
-# ---- MyBaseInfra: SQLite repository implementations ----
-mybase_library(MyBaseInfra
+# ---- MaintFlowInfra: shared MySQL repositories ----
+maintflow_library(MaintFlowInfra
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/infra/database"
@@ -182,27 +194,32 @@ mybase_library(MyBaseInfra
     SOURCES
         src/infra/database/databasemanager.cpp
         src/infra/database/databasemanager.h
-        src/infra/database/databaseschema.cpp
-        src/infra/database/databaseschema.h
+        src/infra/database/mysqlsettings.h
+        src/infra/database/mysqlsettings.cpp
+        src/infra/repositories/mysqlsearchrepository.h
+        src/infra/repositories/mysqlsearchrepository.cpp
         src/infra/database/databasesqlhelpers.h
         src/infra/database/databaseerrorhandler.cpp
         src/infra/database/databaseerrorhandler.h
-        src/infra/repositories/sqliterepositories.h
-        src/infra/repositories/sqlitenoterepository.cpp
-        src/infra/repositories/sqlitetagrepository.cpp
-        src/infra/repositories/sqlitenotetagrepository.cpp
-        src/infra/repositories/sqlitesearchrepository.cpp
-        src/infra/repositories/sqlitetemplaterepository.cpp
-        src/infra/repositories/sqlitetemplaterepository.h
-        src/infra/repositories/sqlitebookmarkrepository.cpp
-        src/infra/repositories/sqlitebookmarkrepository.h
-        src/infra/repositories/sqliterevisionrepository.cpp
-        src/infra/repositories/sqliterevisionrepository.h
-    LIBS MyBaseCore Qt6::Sql
+        src/infra/repositories/sqlrepositories.h
+        src/infra/repositories/sqlnoterepository.cpp
+        src/infra/repositories/sqltagrepository.cpp
+        src/infra/repositories/sqlnotetagrepository.cpp
+        src/infra/repositories/sqltemplaterepository.cpp
+        src/infra/repositories/sqltemplaterepository.h
+        src/infra/repositories/sqlbookmarkrepository.cpp
+        src/infra/repositories/sqlbookmarkrepository.h
+        src/infra/repositories/sqlrevisionrepository.cpp
+        src/infra/repositories/sqlrevisionrepository.h
+        src/infra/repositories/sqlworkorderrepository.cpp
+        src/infra/repositories/sqlworkorderrepository.h
+        src/infra/repositories/mysqlworkdeskreader.cpp
+        src/infra/repositories/mysqlworkdeskreader.h
+    LIBS MaintFlowCore Qt5::Sql
 )
 
-# ---- MyBaseServices: business services ----
-mybase_library(MyBaseServices
+# ---- MaintFlowServices: business services ----
+maintflow_library(MaintFlowServices
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/services"
@@ -219,29 +236,31 @@ mybase_library(MyBaseServices
         src/services/bookmarkservice.h
         src/services/revisionservice.cpp
         src/services/revisionservice.h
+        src/services/workorderservice.cpp
+        src/services/workorderservice.h
         src/services/autosaveservice.cpp
         src/services/autosaveservice.h
         src/services/sessionservice.cpp
         src/services/sessionservice.h
         src/services/contentdelivery.cpp
         src/services/contentdelivery.h
-    LIBS MyBaseCore MyBaseMarkdown MyBaseSecurity
-        Qt6::Core Qt6::Concurrent Qt6::PrintSupport
+    LIBS MaintFlowCore MaintFlowMarkdown MaintFlowSecurity
+        Qt5::Core Qt5::Concurrent Qt5::PrintSupport
 )
 
-# ---- MyBaseAi: AI writing service ----
-mybase_library(MyBaseAi
+# ---- MaintFlowAi: AI writing service ----
+maintflow_library(MaintFlowAi
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/ai"
     SOURCES
         src/ai/aiwritingservice.cpp
         src/ai/aiwritingservice.h
-    LIBS MyBaseSecurity Qt6::Core Qt6::Network
+    LIBS MaintFlowSecurity Qt5::Core Qt5::Network
 )
 
-# ---- MyBaseCollaboration: shared document implementation + collaboration client ----
-mybase_library(MyBaseCollaboration
+# ---- MaintFlowCollaboration: shared document implementation + collaboration client ----
+maintflow_library(MaintFlowCollaboration
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/collaboration"
@@ -250,22 +269,22 @@ mybase_library(MyBaseCollaboration
         src/collaboration/automerge_document.h
         src/collaboration/collaboration_client.cpp
         src/collaboration/collaboration_client.h
-    LIBS automerge Qt6::Core Qt6::Network Qt6::WebSockets
+    LIBS automerge Qt5::Core Qt5::Network Qt5::WebSockets
 )
 
-# ---- MyBaseApp: composition root (ApplicationContext) ----
-mybase_library(MyBaseApp
+# ---- MaintFlowApp: composition root (ApplicationContext) ----
+maintflow_library(MaintFlowApp
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/app"
     SOURCES
         src/app/applicationcontext.cpp
         src/app/applicationcontext.h
-    LIBS MyBaseCore MyBaseInfra MyBaseServices MyBaseAi MyBaseCollaboration
+    LIBS MaintFlowCore MaintFlowInfra MaintFlowServices MaintFlowAi MaintFlowCollaboration
 )
 
-# ---- MyBaseUI: windows, controllers, widgets, presentation models ----
-mybase_library(MyBaseUI
+# ---- MaintFlowUI: windows, controllers, widgets, presentation models ----
+maintflow_library(MaintFlowUI
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/ui"
@@ -275,6 +294,7 @@ mybase_library(MyBaseUI
         "${CMAKE_SOURCE_DIR}/src/ui/dialogs"
         "${CMAKE_SOURCE_DIR}/src/ui/styles"
     SOURCES
+        src/ui/qml/mybase_workspace.qrc
         src/ui/mainwindow.cpp
         src/ui/mainwindow.h
         src/ui/controllers/aimenucontroller.cpp
@@ -287,14 +307,33 @@ mybase_library(MyBaseUI
         src/ui/controllers/collaborationcontroller.h
         src/ui/controllers/searchcontroller.cpp
         src/ui/controllers/searchcontroller.h
+        src/ui/controllers/workdeskcontroller.cpp
+        src/ui/controllers/workdeskcontroller.h
+        src/ui/widgets/notebrowser.cpp
+        src/ui/widgets/notebrowser.h
+        src/ui/widgets/navigationpane.cpp
+        src/ui/widgets/navigationpane.h
+        src/ui/widgets/workorderboard.cpp
+        src/ui/widgets/workorderboard.h
+        src/ui/widgets/workdesk.cpp
+        src/ui/widgets/workdesk.h
+        src/ui/widgets/workoverview.cpp
+        src/ui/widgets/workoverview.h
+        src/ui/widgets/workorderdetails.cpp
+        src/ui/widgets/workorderdetails.h
         src/ui/widgets/noteeditor.cpp
         src/ui/widgets/noteeditor.h
+        src/ui/widgets/previewprofile.h
         src/ui/widgets/notetabmanager.cpp
         src/ui/widgets/notetabmanager.h
         src/ui/widgets/tagtreeview.cpp
         src/ui/widgets/tagtreeview.h
         src/ui/dialogs/tagselectiondialog.cpp
         src/ui/dialogs/tagselectiondialog.h
+        src/ui/dialogs/workorderform.cpp
+        src/ui/dialogs/workorderform.h
+        src/ui/dialogs/workspacelogin.cpp
+        src/ui/dialogs/workspacelogin.h
         src/ui/dialogs/trashdialog.cpp
         src/ui/dialogs/trashdialog.h
         src/ui/dialogs/passworddialog.cpp
@@ -306,51 +345,92 @@ mybase_library(MyBaseUI
         src/ui/styles/themestylesheet.h
         src/ui/models/notelistmodel.cpp
         src/ui/models/notelistmodel.h
+        src/ui/models/workorderlistmodel.cpp
+        src/ui/models/workorderlistmodel.h
         src/ui/models/searchresultmodel.cpp
         src/ui/models/searchresultmodel.h
         src/ui/models/tagtreemodel.cpp
         src/ui/models/tagtreemodel.h
         src/ui/models/markdownoutlinemodel.cpp
         src/ui/models/markdownoutlinemodel.h
-    LIBS MyBaseApp MyBaseServices MyBaseMarkdown MyBaseSecurity MyBaseCollaboration MyBaseAi
-        Qt6::Widgets Qt6::WebEngineWidgets Qt6::PrintSupport Qt6::Concurrent
+    LIBS MaintFlowApp MaintFlowServices MaintFlowMarkdown MaintFlowSecurity MaintFlowCollaboration MaintFlowAi
+        Qt5::Widgets Qt5::WebEngineWidgets Qt5::PrintSupport Qt5::Concurrent
+)
+target_link_libraries(MaintFlowUI PUBLIC
+    Qt5::Qml Qt5::Quick Qt5::QuickWidgets Qt5::QuickControls2 Qt5::Svg
 )
 
-# ---- MyBaseCollaborationServer: standalone server (own entry + server logic) ----
-add_executable(MyBaseCollaborationServer
+# ---- MaintFlowCollaborationServer: standalone server (own entry + server logic) ----
+add_executable(MaintFlowCollaborationServer
     src/collaboration/server_main.cpp
     src/collaboration/collaboration_server.cpp
     src/collaboration/collaboration_server.h
 )
-target_include_directories(MyBaseCollaborationServer PRIVATE
+target_include_directories(MaintFlowCollaborationServer PRIVATE
     "${CMAKE_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/src/collaboration"
 )
-target_link_libraries(MyBaseCollaborationServer PRIVATE MyBaseCollaboration Qt6::Core Qt6::Sql Qt6::Network Qt6::WebSockets)
+target_link_libraries(MaintFlowCollaborationServer PRIVATE MaintFlowCollaboration Qt5::Core Qt5::Sql Qt5::Network Qt5::WebSockets)
 if(WIN32)
-    target_link_libraries(MyBaseCollaborationServer PRIVATE bcrypt advapi32)
+    target_link_libraries(MaintFlowCollaborationServer PRIVATE bcrypt advapi32)
 endif()
 
-# ---- MyBase: Qt desktop application (assembly of UI + services + infra) ----
-add_executable(MyBase
+# ---- MaintFlow: Qt desktop application (assembly of UI + services + infra) ----
+add_executable(MaintFlow
     src/app/main.cpp
 )
-target_compile_definitions(MyBase PRIVATE MYBASE_VERSION="${PROJECT_VERSION}")
-target_link_libraries(MyBase PRIVATE MyBaseUI MyBaseApp
-    Qt6::Widgets Qt6::WebEngineWidgets
+target_compile_definitions(MaintFlow PRIVATE MAINTFLOW_VERSION="${PROJECT_VERSION}")
+target_link_libraries(MaintFlow PRIVATE MaintFlowUI MaintFlowApp
+    Qt5::Widgets Qt5::WebEngineWidgets
 )
 if(MSVC)
-    target_compile_options(MyBase PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O1> /GS- /sdl-)
+    target_compile_options(MaintFlow PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O1> /GS- /sdl-)
 endif()
+
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
+    option(MYBASE_DEPLOY_QT "Deploy the linked Qt runtime beside Windows executables" ON)
+    set(MYBASE_OPENSSL_BIN "" CACHE PATH "Directory containing the OpenSSL DLLs required by Qt Network")
+    if(MYBASE_DEPLOY_QT)
+        function(maintflow_deploy_qt target)
+            get_filename_component(tool_dir "${CMAKE_LINKER}" DIRECTORY)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DAPP=$<TARGET_FILE:${target}>"
+                    "-DQT_BIN=$<TARGET_FILE_DIR:Qt5::qmake>"
+                    "-DQT_DEBUG=$<CONFIG:Debug>"
+                    "-DQML_DIR=${ARGV1}"
+                    "-DOPENSSL_BIN=${MYBASE_OPENSSL_BIN}"
+                    "-DTOOL_DIR=${tool_dir}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/deploy/windows/DeployQt5.cmake"
+                COMMENT "Deploying Qt 5 runtime for ${target}"
+                VERBATIM)
+        endfunction()
+        maintflow_deploy_qt(MaintFlow "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/qml")
+        maintflow_deploy_qt(MaintFlowCollaborationServer)
+    endif()
+endif()
+
+# The desktop has no personal workspace. Only legacy test targets open SQLite business data.
+set(MAINTFLOW_SQLITE_FIXTURE
+    "${CMAKE_SOURCE_DIR}/src/infra/database/sqlitefixture.cpp"
+    "${CMAKE_SOURCE_DIR}/src/infra/database/databaseschema.cpp"
+    "${CMAKE_SOURCE_DIR}/src/infra/repositories/sqlitesearchrepository.cpp"
+    "${CMAKE_SOURCE_DIR}/src/app/legacyworkspace.cpp"
+)
 
 if(MYBASE_BUILD_TESTS)
     enable_testing()
-    find_package(Qt6 REQUIRED COMPONENTS Test)
+    find_package(Qt5 REQUIRED COMPONENTS Test)
 
-    add_executable(MyBaseCoreTests
+    add_executable(MaintFlowCoreTests
         tests/test_core.cpp
+        ${MAINTFLOW_SQLITE_FIXTURE}
     )
-    target_include_directories(MyBaseCoreTests PRIVATE ${MYBASE_ALL_INCLUDE_DIRS})
-    target_link_libraries(MyBaseCoreTests PRIVATE MyBaseApp MyBaseUI MyBaseMarkdown MyBaseSecurity Qt6::Test)
-    add_test(NAME MyBaseCoreTests COMMAND MyBaseCoreTests)
+    target_include_directories(MaintFlowCoreTests PRIVATE ${MAINTFLOW_ALL_INCLUDE_DIRS})
+    target_link_libraries(MaintFlowCoreTests PRIVATE MaintFlowApp MaintFlowUI MaintFlowMarkdown MaintFlowSecurity Qt5::Test)
+    add_test(NAME MaintFlowCoreTests COMMAND MaintFlowCoreTests)
+endif()
+
+if(MYBASE_BUILD_BENCHMARKS)
+    add_subdirectory(tests/benchmarks)
 endif()

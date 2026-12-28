@@ -3,32 +3,22 @@
 
 #include <QMainWindow>
 #include <QSplitter>
-#include <QListView>
-#include <QLineEdit>
-#include <QComboBox>
 #include <QSet>
 #include <QPointer>
 #include <QMenuBar>
-#include <QToolBar>
 #include <QStatusBar>
 #include <QAction>
-#include <QLabel>
 #include <QCloseEvent>
-#include <QSettings>
 #include <QVector>
-#include <memory>
 #include "sessionservice.h"
 #include "notemanager.h"
 #include "tagmanager.h"
 #include "searchengine.h"
 #include "noteeditor.h"
-#include "tagtreeview.h"
-#include "markdownoutlinemodel.h"
 #include "searchresultmodel.h"
 #include "notelistmodel.h"
 #include "notetabmanager.h"
 #include "trashdialog.h"
-#include "themestylesheet.h"
 
 class AiMenuController;
 class TemplateController;
@@ -37,6 +27,11 @@ class CollaborationController;
 class SearchController;
 class AutoSaveService;
 class ApplicationContext;
+class NavigationPane;
+class NoteBrowser;
+class QQuickWidget;
+class QStackedWidget;
+class WorkDesk;
 
 class MainWindow : public QMainWindow
 {
@@ -58,18 +53,25 @@ private slots:
     void onOpenEncryptedNotes();
     void onOpenTrash();
     void onNoteSelected(const QModelIndex& index);
-    void onTagSelectionChanged(const QVector<qint64>& tagIds);
+    void toggleSidebars();
     void onCurrentTabChanged(int index);
     void onTabContentChanged(qint64 noteId, const QString& content);
 
 private:
+    enum class WorkPage { Overview, Orders };
+
     void setupUI();
     void setupMenuBar();
-    void setupToolBar();
+    void connectWorkspaceActions();
+    bool showWorkDesk(WorkPage page);
+    void showNotes();
+    void updateWorkspaceTitle();
     void setupStatusBar();
     void setupConnections();
     void createControllers();
     void refreshCompletionWords(NoteEditor* editor);
+    int openOrdinaryTab(const Note& note);
+    void resolvePendingDraft(qint64 noteId);
     NoteEditor* openNoteEditor(qint64 noteId);
     void loadNotes();
     void saveWindowState();
@@ -78,7 +80,6 @@ private:
     void applySessionSnapshot(const SessionSnapshot& snapshot);
     void saveSessionState();
     void restoreSessionState();
-    void refreshOutline(const QString& markdown);
 
     ApplicationContext& context_;
     NoteManager* noteManager_;
@@ -87,29 +88,22 @@ private:
     NoteTabManager* noteTabManager_;
 
     QSplitter* mainSplitter_;
-    QSplitter* leftSplitter_;
-
-    QWidget* leftPanel_;
-    QVBoxLayout* leftLayout_;
-    QLabel* tagLabel_;
-    TagTreeView* tagTreeView_;
-    QTabWidget* knowledgeNavigationTabs_;
-    QTreeView* outlineView_;
-    MarkdownOutlineModel* outlineModel_;
-
-    QWidget* centerPanel_;
-    QVBoxLayout* centerLayout_;
-    QLineEdit* searchLineEdit_;
-    QComboBox* tagMatchModeCombo_;
-    QListView* noteListView_;
+    QStackedWidget* workspaceStack_ = nullptr;
+    WorkDesk* workDesk_ = nullptr;
+    QQuickWidget* workspaceBar_ = nullptr;
+    QQuickWidget* welcome_ = nullptr;
+    QStackedWidget* editorStack_ = nullptr;
+    NavigationPane* navigation_ = nullptr;
+    NoteBrowser* noteBrowser_ = nullptr;
     SearchResultModel* searchResultModel_;
     NoteListModel* noteListModel_;
+    bool noteListNeedsRefresh_ = true;
 
     QMenuBar* menuBar_;
-    QToolBar* toolBar_;
     QStatusBar* statusBar_;
 
     QAction* actionNewNote_;
+    QAction* actionWorkOrders_ = nullptr;
     QAction* actionDeleteNote_;
     QAction* actionEncryptNote_;
     QAction* actionOpenEncryptedNotes_;
@@ -126,6 +120,7 @@ private:
     AutoSaveService* autoSaveService_ = nullptr;
     SessionService* sessionService_ = nullptr;
     bool flushPendingSaves();
+    bool resolvingDraft_ = false;
 };
 
 #endif // MAINWINDOW_H

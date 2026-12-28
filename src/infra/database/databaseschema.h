@@ -6,7 +6,7 @@
 class DatabaseSchema final
 {
 public:
-    static constexpr int CurrentVersion = 5;
+    static constexpr int CurrentVersion = 6;
 
     static bool migrationRequired(QSqlDatabase& database, bool& required);
     static bool migrate(QSqlDatabase& database);
@@ -17,6 +17,7 @@ private:
     static bool migrateToVersionThree(QSqlDatabase& database);
     static bool migrateToVersionFour(QSqlDatabase& database);
     static bool migrateToVersionFive(QSqlDatabase& database);
+    static bool migrateToVersionSix(QSqlDatabase& database);
     static bool ensureColumn(QSqlDatabase& database,
                              const QString& table,
                              const QString& column,

@@ -1,5 +1,7 @@
 #include "noteeditor.h"
-#include "themestylesheet.h"
+#include "previewprofile.h"
+#include <QActionGroup>
+#include <QToolButton>
 #include <QHBoxLayout>
 #include <QTextCursor>
 #include <QTextBlock>
@@ -27,7 +29,7 @@ class MarkdownPreviewPage final : public QWebEnginePage
 public:
     using LinkHandler = std::function<void(const QUrl&)>;
 
-    explicit MarkdownPreviewPage(QObject* parent = nullptr) : QWebEnginePage(parent)
+    explicit MarkdownPreviewPage(QObject* parent = nullptr) : QWebEnginePage(previewProfile(), parent)
     {
     }
 
@@ -177,10 +179,11 @@ void MarkdownTextEdit::showContextCompletion()
     {
         contextPrefix = beforeCursor.mid(tokenStart + 1);
         replacementStart = cursor.position() - contextPrefix.size() - 1;
-        candidates = {QStringLiteral("h1"), QStringLiteral("h2"), QStringLiteral("h3"),
-                      QStringLiteral("h4"), QStringLiteral("h5"), QStringLiteral("h6"), QStringLiteral("code"),
-                      QStringLiteral("table"), QStringLiteral("quote"), QStringLiteral("ul"),
-                      QStringLiteral("ol"), QStringLiteral("link"), QStringLiteral("image")};
+        candidates = QStringList{
+            QStringLiteral("h1"), QStringLiteral("h2"), QStringLiteral("h3"),
+            QStringLiteral("h4"), QStringLiteral("h5"), QStringLiteral("h6"), QStringLiteral("code"),
+            QStringLiteral("table"), QStringLiteral("quote"), QStringLiteral("ul"),
+            QStringLiteral("ol"), QStringLiteral("link"), QStringLiteral("image")};
         kind = QStringLiteral("command");
     }
     else
@@ -201,9 +204,10 @@ void MarkdownTextEdit::showContextCompletion()
             {
                 contextPrefix = beforeCursor.mid(fenceIndex + 3);
                 replacementStart = cursor.position() - contextPrefix.size();
-                candidates = {QStringLiteral("text"), QStringLiteral("cpp"), QStringLiteral("python"),
-                              QStringLiteral("javascript"), QStringLiteral("json"), QStringLiteral("bash"),
-                              QStringLiteral("sql"), QStringLiteral("html"), QStringLiteral("css")};
+                candidates = QStringList{
+                    QStringLiteral("text"), QStringLiteral("cpp"), QStringLiteral("python"),
+                    QStringLiteral("javascript"), QStringLiteral("json"), QStringLiteral("bash"),
+                    QStringLiteral("sql"), QStringLiteral("html"), QStringLiteral("css")};
                 kind = QStringLiteral("language");
             }
             else
@@ -223,7 +227,7 @@ void MarkdownTextEdit::showContextCompletion()
                 {
                     contextPrefix.clear();
                     replacementStart = cursor.position();
-                    candidates = {QStringLiteral("链接文本")};
+                    candidates = QStringList{QStringLiteral("链接文本")};
                     kind = QStringLiteral("link");
                 }
             }
@@ -330,11 +334,12 @@ NoteEditor::NoteEditor(QWidget* parent)
     : QWidget(parent), currentNoteId_(-1), currentMode_(EditorMode::Edit),
       isSettingContent_(false), toolBar_(nullptr), splitter_(nullptr),
       editorContainer_(nullptr), previewContainer_(nullptr), webPreviewContainer_(nullptr),
-      welcomeWidget_(nullptr), formatMenu_(nullptr), headingDetectTimer_(nullptr),
+      formatMenu_(nullptr), headingDetectTimer_(nullptr),
       webPreviewDebounceTimer_(nullptr), previewDebounceTimer_(nullptr), previewFutureWatcher_(nullptr),
       webPreviewFutureWatcher_(nullptr)
 {
     editor_ = new MarkdownTextEdit();
+    editor_->setPlaceholderText(tr("在这里开始写作，支持 Markdown…"));
     preview_ = new QTextBrowser();
     webPreview_ = new QWebEngineView();
     auto* previewPage = new MarkdownPreviewPage(webPreview_);
@@ -376,6 +381,7 @@ NoteEditor::NoteEditor(QWidget* parent)
 
     setupToolBar();
     setupUI();
+    setFocusProxy(editor_);
     setupConnections();
 }
 
@@ -437,78 +443,47 @@ void NoteEditor::setupUI()
 void NoteEditor::setupToolBar()
 {
     toolBar_ = new QToolBar(this);
-    toolBar_->setStyleSheet(getEditorToolBarStyle());
+    toolBar_->setObjectName(QStringLiteral("editorToolBar"));
     toolBar_->setMovable(false);
+    toolBar_->setIconSize(QSize(18, 18));
+    toolBar_->setToolButtonStyle(Qt::ToolButtonTextOnly);
 
-    actionEdit_ = toolBar_->addAction("编辑");
-    actionEdit_->setCheckable(true);
-    actionEdit_->setChecked(true);
-
-    actionPreview_ = toolBar_->addAction("预览");
-    actionPreview_->setCheckable(true);
-
-    actionWebPreview_ = toolBar_->addAction("Web预览");
-    actionWebPreview_->setCheckable(true);
-
-    actionSplit_ = toolBar_->addAction("分屏");
-    actionSplit_->setCheckable(true);
-
+    auto* modes = new QActionGroup(toolBar_);
+    const auto addMode = [this, modes](const QString& label, EditorMode mode)
+    {
+        auto* action = toolBar_->addAction(label);
+        action->setCheckable(true);
+        modes->addAction(action);
+        action->setChecked(mode == currentMode_);
+        connect(action, &QAction::triggered, this, [this, mode]()
+                {
+                    if (mode != currentMode_)
+                        setMode(mode);
+                });
+        return action;
+    };
+    actionEdit_ = addMode(tr("编辑"), EditorMode::Edit);
+    actionPreview_ = addMode(tr("预览"), EditorMode::Preview);
+    actionWebPreview_ = addMode(tr("Web 预览"), EditorMode::WebPreview);
+    actionSplit_ = addMode(tr("分屏"), EditorMode::Split);
     toolBar_->addSeparator();
 
-    QAction* actionHeadingFormat = toolBar_->addAction("标题格式");
-    connect(actionHeadingFormat, &QAction::triggered, this, &NoteEditor::showFormatMenu);
-
-    actionCodeBlock_ = toolBar_->addAction("代码");
-    actionTable_ = toolBar_->addAction("表格");
-    actionLink_ = toolBar_->addAction("链接");
-    actionImage_ = toolBar_->addAction("图片");
-    actionList_ = toolBar_->addAction("列表");
-    actionOrderedList_ = toolBar_->addAction("序号");
-    actionBlockQuote_ = toolBar_->addAction("引用");
-
-    connect(actionEdit_, &QAction::triggered, this, [this]()
-            {
-        if (actionEdit_->isChecked()) {
-            setMode(EditorMode::Edit);
-            actionPreview_->setChecked(false);
-            actionWebPreview_->setChecked(false);
-            actionSplit_->setChecked(false);
-        } });
-
-    connect(actionPreview_, &QAction::triggered, this, [this]()
-            {
-        if (actionPreview_->isChecked()) {
-            setMode(EditorMode::Preview);
-            actionEdit_->setChecked(false);
-            actionWebPreview_->setChecked(false);
-            actionSplit_->setChecked(false);
-        } });
-
-    connect(actionWebPreview_, &QAction::triggered, this, [this]()
-            {
-        if (actionWebPreview_->isChecked()) {
-            setMode(EditorMode::WebPreview);
-            actionEdit_->setChecked(false);
-            actionPreview_->setChecked(false);
-            actionSplit_->setChecked(false);
-        } });
-
-    connect(actionSplit_, &QAction::triggered, this, [this]()
-            {
-        if (actionSplit_->isChecked()) {
-            setMode(EditorMode::Split);
-            actionEdit_->setChecked(false);
-            actionPreview_->setChecked(false);
-            actionWebPreview_->setChecked(false);
-        } });
-
-    connect(actionCodeBlock_, &QAction::triggered, this, &NoteEditor::insertCodeBlock);
-    connect(actionTable_, &QAction::triggered, this, &NoteEditor::insertTable);
-    connect(actionLink_, &QAction::triggered, this, &NoteEditor::insertLink);
-    connect(actionImage_, &QAction::triggered, this, &NoteEditor::insertImage);
-    connect(actionList_, &QAction::triggered, this, &NoteEditor::insertList);
-    connect(actionOrderedList_, &QAction::triggered, this, &NoteEditor::insertOrderedList);
-    connect(actionBlockQuote_, &QAction::triggered, this, &NoteEditor::insertBlockQuote);
+    const auto addFormat = [this](const QString& label, const QString& icon, void (NoteEditor::*handler)())
+    {
+        auto* action = toolBar_->addAction(QIcon(QStringLiteral(":/mybase/art/%1.svg").arg(icon)), label);
+        action->setToolTip(label);
+        if (auto* button = qobject_cast<QToolButton*>(toolBar_->widgetForAction(action)))
+            button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        connect(action, &QAction::triggered, this, handler);
+    };
+    addFormat(tr("标题格式"), QStringLiteral("heading"), &NoteEditor::showFormatMenu);
+    addFormat(tr("代码块"), QStringLiteral("code"), &NoteEditor::insertCodeBlock);
+    addFormat(tr("表格"), QStringLiteral("table"), &NoteEditor::insertTable);
+    addFormat(tr("链接"), QStringLiteral("link"), &NoteEditor::insertLink);
+    addFormat(tr("图片"), QStringLiteral("image"), &NoteEditor::insertImage);
+    addFormat(tr("无序列表"), QStringLiteral("bullets"), &NoteEditor::insertList);
+    addFormat(tr("有序列表"), QStringLiteral("numbers"), &NoteEditor::insertOrderedList);
+    addFormat(tr("引用"), QStringLiteral("quote"), &NoteEditor::insertBlockQuote);
 }
 
 void NoteEditor::setupConnections()
@@ -531,7 +506,6 @@ void NoteEditor::setupFormatMenu()
     formatMenu_ = new QMenu(this);
 
     actionPlainText_ = formatMenu_->addAction("文本");
-    actionPlainText_->setIcon(QIcon(":/icons/text.png"));
     QFont textFont = actionPlainText_->font();
     textFont.setPointSize(10);
     actionPlainText_->setFont(textFont);
